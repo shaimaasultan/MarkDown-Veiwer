@@ -23,6 +23,30 @@ if (-not $Record) {
 }
 function Say($text, $color) { if (-not $Quiet) { if ($color) { Write-Host $text -ForegroundColor $color } else { Write-Host $text } } }
 
+# OneDrive placeholders are reparse points too. Read the tag without following the entry so
+# cloud files can be hashed while junctions, symbolic links and unknown reparse points stay excluded.
+if (-not ('SourceReparseTag' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class SourceReparseTag {
+    [StructLayout(LayoutKind.Sequential)] public struct Info { public uint Attributes; public uint Tag; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out Info info, uint size);
+    public static bool IsCloud(string path) {
+        using (var h = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            Info info;
+            return !h.IsInvalid && GetFileInformationByHandleEx(h, 9, out info, 8)
+                && (info.Tag & 0xFFFF0FFFu) == 0x9000001Au;
+        }
+    }
+}
+'@
+}
+
 # Every file under the project folder, by path relative to it.
 function Get-SourceFiles($root) {
     $list = New-Object System.Collections.Generic.List[string]
@@ -32,7 +56,9 @@ function Get-SourceFiles($root) {
         foreach ($item in Get-ChildItem -LiteralPath $dirs.Pop() -Force) {
             $rel = $item.FullName.Substring($root.Length + 1)
             if ($rel -eq '.git' -or $rel -eq 'app\dist' -or $rel -eq 'app\release') { continue }
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $list.Add($rel + '  (link - not followed)'); continue }
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not [SourceReparseTag]::IsCloud($item.FullName)) {
+                $list.Add($rel + '  (link - not followed)'); continue
+            }
             if ($item.PSIsContainer) { $dirs.Push($item.FullName) } else { $list.Add($rel) }
         }
     }

@@ -1,0 +1,8 @@
+From,To,Relationship
+Reader,Folder,opens
+Folder,Document,contains
+Document,Graph,displays
+Graph,Node,contains
+Node,Node,connects to
+Document,Search,supports
+Reader,Search,uses

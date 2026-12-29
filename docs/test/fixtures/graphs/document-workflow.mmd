@@ -1,0 +1,13 @@
+flowchart TD
+    A[Open folder] --> B{Supported files found?}
+    B -->|Yes| C[Show file list]
+    B -->|No| D[Show empty folder message]
+    C --> E[Select a document]
+    E --> F{File type}
+    F -->|Markdown| G[Render document]
+    F -->|Mermaid| H[Render graph]
+    F -->|Other text| I[Show source]
+    G --> J[Read or search]
+    H --> J
+    I --> J
+    D --> A

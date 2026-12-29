@@ -67,7 +67,7 @@ static class Program
         ".xml", ".xsd", ".xsl", ".xslt", ".config", ".csproj", ".vbproj", ".fsproj", ".props", ".targets", ".resx", ".nuspec", ".ipynb",
         ".ps1", ".psm1", ".psd1", ".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".cs", ".java", ".kt", ".sql", ".sh", ".bash",
         ".bat", ".cmd", ".c", ".h", ".cpp", ".hpp", ".cc", ".go", ".rs", ".rb", ".php", ".swift", ".vb", ".r", ".lua", ".pl",
-        ".html", ".htm", ".css", ".scss", ".less", ".vue", ".diff", ".patch",
+        ".html", ".htm", ".css", ".scss", ".less", ".vue", ".diff", ".patch", ".tex", ".latex", ".mmd", ".mermaid",
         ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".env", ".editorconfig", ".gitignore", ".gitattributes", ".npmrc",
         ".txt", ".text", ".log", ".out", ".rst"
     };

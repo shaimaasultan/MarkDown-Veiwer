@@ -404,7 +404,7 @@ function loadEntries(entries) {
     currentPath = null;
     pdfBtn.disabled = true;
     dropHint.hidden = true;
-    output.innerHTML = '<p>No markdown file found in the selected folder.</p>';
+    output.innerHTML = '<p>No supported file found in the selected folder.</p>';
     document.getElementById('docPath').textContent = '';
     document.getElementById('stats').replaceChildren();
     buildToc();
@@ -1142,6 +1142,279 @@ function renderTableDocument() {
   buildCsvView();
 }
 
+let csvGraphOptions = null;
+
+// Draw a bounded, local graph directly from two columns. Labels are inserted as text.
+function renderCsvGraph(s) {
+  const make = csvMake, options = csvGraphOptions;
+  if (options.layout === 'network') { renderCsvNetwork(s); return; }
+  const view = make('div', 'csv-view'), bar = make('div', 'csv-bar');
+  const button = (text, action, active = false) => {
+    const b = make('button', 'csv-btn' + (active ? ' on' : ''), text);
+    b.type = 'button'; b.addEventListener('click', action); return b;
+  };
+  const redraw = () => renderCsvGraph(s);
+  bar.append(button('▦ Table', () => { options.graph = false; buildCsvView(); }),
+    button('▤ Connections', () => {}, true),
+    button('◇ Network', () => { options.layout = 'network'; redraw(); }));
+  const info = make('p', 'csv-info'), list = make('div', 'csv-connections');
+  const search = make('input', 'csv-search'); search.type = 'search'; search.placeholder = 'Filter connections…';
+  search.setAttribute('aria-label', 'Filter connections');
+  const choose = (label, field, optional) => {
+    const wrap = make('label', 'csv-option', label + ' '), select = make('select', 'csv-btn');
+    if (optional) { const o = make('option', '', 'None'); o.value = '-1'; select.append(o); }
+    s.head.forEach((name, i) => { const o = make('option', '', (i + 1) + '. ' + name); o.value = i; select.append(o); });
+    select.value = String(options[field]);
+    select.addEventListener('change', () => { options[field] = Number(select.value); page = 0; draw(); });
+    wrap.append(select); bar.append(wrap);
+  };
+  let page = 0;
+  choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
+  bar.append(search);
+  const pager = make('div', 'csv-bar'), pageInfo = make('span', 'csv-info');
+  const previous = button('← Previous', () => { page--; draw(); });
+  const next = button('Next →', () => { page++; draw(); });
+  pager.append(previous, pageInfo, next);
+  function draw() {
+    const query = search.value.trim().toLocaleLowerCase(), groups = new Map();
+    let count = 0, empty = 0;
+    for (const row of s.data) {
+      const from = (row[options.from] || '').trim(), to = (row[options.to] || '').trim();
+      const label = options.label < 0 ? '' : (row[options.label] || '').trim();
+      if (!from || !to) { empty++; continue; }
+      if (query && ![from, to, label].some(v => v.toLocaleLowerCase().includes(query))) continue;
+      if (!groups.has(from)) groups.set(from, new Map());
+      const targets = groups.get(from), key = JSON.stringify([to, label]);
+      const entry = targets.get(key) || { to, label, count: 0 }; entry.count++; targets.set(key, entry); count++;
+    }
+    const sources = [...groups.entries()], size = 15, pages = Math.max(1, Math.ceil(sources.length / size));
+    page = Math.max(0, Math.min(page, pages - 1));
+    info.textContent = plural(sources.length, 'source') + ' · ' + plural(count, 'connection row') +
+      (empty ? ' · ' + fmt(empty) + ' rows with empty endpoints' : '');
+    pageInfo.textContent = 'Page ' + (page + 1) + ' of ' + pages;
+    previous.disabled = page === 0; next.disabled = page + 1 >= pages;
+    list.replaceChildren();
+    for (const [from, targets] of sources.slice(page * size, (page + 1) * size)) {
+      const row = make('div', 'csv-connection-row');
+      const source = make('div', 'csv-connection-node', from); source.title = from;
+      const destinations = make('div', 'csv-connection-targets');
+      const entries = [...targets.values()];
+      const addTarget = entry => {
+        const edge = make('div', 'csv-connection-edge');
+        const arrow = make('span', 'csv-connection-arrow', entry.label ? '→ ' + entry.label + ' →' : '→');
+        const target = make('div', 'csv-connection-node', entry.to + (entry.count > 1 ? ' × ' + entry.count : ''));
+        target.title = entry.to; edge.append(arrow, target); destinations.append(edge);
+      };
+      entries.slice(0, 50).forEach(addTarget);
+      if (entries.length > 50) {
+        const more = button('Show ' + fmt(entries.length - 50) + ' more targets', () => {
+          more.remove(); entries.slice(50).forEach(addTarget);
+        });
+        destinations.append(more);
+      }
+      row.append(source, destinations); list.append(row);
+    }
+    if (!sources.length) list.append(make('p', 'csv-info', 'No matching connections.'));
+  }
+  search.addEventListener('input', () => { page = 0; draw(); });
+  view.append(bar, info, pager, list); (s.host || output).replaceChildren(view); draw();
+}
+
+function renderCsvNetwork(s) {
+  const make = csvMake, options = csvGraphOptions;
+  const view = make('div', 'csv-view'), bar = make('div', 'csv-bar');
+  const button = (text, action, active = false) => {
+    const b = make('button', 'csv-btn' + (active ? ' on' : ''), text);
+    b.type = 'button'; b.addEventListener('click', action); return b;
+  };
+  bar.append(button('▦ Table', () => { options.graph = false; buildCsvView(); }),
+    button('▤ Connections', () => { options.layout = 'connections'; renderCsvGraph(s); }),
+    button('◇ Network', () => {}, true));
+  const info = make('p', 'csv-info');
+  const surface = make('div', 'csv-network');
+  const canvas = make('canvas', 'csv-network-canvas');
+  canvas.setAttribute('aria-label', 'Interactive network graph. Use the node search and controls to explore.');
+  canvas.tabIndex = 0;
+  const ctx = canvas.getContext('2d');
+  const side = make('div', 'csv-network-detail');
+  const search = make('input', 'csv-search');
+  search.type = 'search'; search.placeholder = 'Find a node…'; search.setAttribute('aria-label', 'Find a node');
+  const matches = make('div', 'csv-network-matches');
+  const detail = make('div', 'csv-network-selection');
+  side.append(search, matches, detail);
+  surface.append(canvas, side);
+  let nodes = [], edges = [], selected = null, width = 1, height = 1, scale = 1, tx = 0, ty = 0;
+  let frame = 0, dragging = null, pointer = null, ticks = 0;
+  const choose = (label, field, optional) => {
+    const wrap = make('label', 'csv-option', label + ' '), select = make('select', 'csv-btn');
+    if (optional) { const o = make('option', '', 'None'); o.value = '-1'; select.append(o); }
+    s.head.forEach((name, i) => { const o = make('option', '', (i + 1) + '. ' + name); o.value = i; select.append(o); });
+    select.value = String(options[field]);
+    select.addEventListener('change', () => { options[field] = Number(select.value); load(); });
+    wrap.append(select); bar.append(wrap);
+  };
+  choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
+  bar.append(button('Fit', fit), button('−', () => zoomAt(.8, width / 2, height / 2)),
+    button('+', () => zoomAt(1.25, width / 2, height / 2)),
+    button('Rearrange', () => { seed(); fit(); animate(); }));
+  const zoomText = make('span', 'csv-info'); bar.append(zoomText);
+  function seed() {
+    const radius = Math.max(90, Math.sqrt(nodes.length) * 24);
+    nodes.forEach((n, i) => {
+      const angle = i * 2.3999632297, r = radius * Math.sqrt((i + 1) / nodes.length);
+      n.x = Math.cos(angle) * r; n.y = Math.sin(angle) * r; n.vx = n.vy = 0;
+    });
+  }
+  function fit() {
+    if (!nodes.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of nodes) { minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x); minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y); }
+    scale = Math.min(1.5, Math.max(.08, Math.min((width - 70) / Math.max(80, maxX - minX), (height - 70) / Math.max(80, maxY - minY))));
+    tx = width / 2 - (minX + maxX) / 2 * scale; ty = height / 2 - (minY + maxY) / 2 * scale;
+    paint();
+  }
+  function zoomAt(factor, x, y) {
+    const next = Math.max(.08, Math.min(5, scale * factor));
+    tx = x - (x - tx) * next / scale; ty = y - (y - ty) * next / scale; scale = next; paint();
+  }
+  function paint() {
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, width, height);
+    ctx.translate(tx, ty); ctx.scale(scale, scale);
+    const neighbors = new Set();
+    if (selected) for (const e of edges) { if (e.a === selected) neighbors.add(e.b); if (e.b === selected) neighbors.add(e.a); }
+    for (const e of edges) {
+      const active = !selected || e.a === selected || e.b === selected;
+      ctx.globalAlpha = active ? .8 : .12; ctx.strokeStyle = active && selected ? '#0284c7' : '#8495aa';
+      ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = active && selected ? 2 : 1.1;
+      const a = e.a, b = e.b;
+      if (a === b) { ctx.beginPath(); ctx.arc(a.x + 9, a.y - 9, 13, .2, Math.PI * 2); ctx.stroke(); continue; }
+      const angle = Math.atan2(b.y - a.y, b.x - a.x), r = 8;
+      const x = b.x - Math.cos(angle) * r, y = b.y - Math.sin(angle) * r;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(x, y); ctx.stroke();
+      if (scale > .35) {
+        ctx.beginPath(); ctx.moveTo(x, y);
+        ctx.lineTo(x - 7 * Math.cos(angle - .45), y - 7 * Math.sin(angle - .45));
+        ctx.lineTo(x - 7 * Math.cos(angle + .45), y - 7 * Math.sin(angle + .45)); ctx.closePath(); ctx.fill();
+      }
+      if (selected && active && e.label && scale > .6) {
+        ctx.font = '11px Segoe UI'; ctx.fillText(e.label.slice(0, 40), (a.x + b.x) / 2, (a.y + b.y) / 2 - 4);
+      }
+    }
+    for (const n of nodes) {
+      const active = !selected || n === selected || neighbors.has(n);
+      ctx.globalAlpha = active ? 1 : .25;
+      ctx.fillStyle = n === selected ? '#ea580c' : neighbors.has(n) ? '#0d9488' : '#0284c7';
+      ctx.beginPath(); ctx.arc(n.x, n.y, n === selected ? 9 : 6, 0, Math.PI * 2); ctx.fill();
+      if (scale > .55 && (nodes.length < 65 || selected === n || neighbors.has(n) || scale > 1.6)) {
+        ctx.font = '12px Segoe UI'; ctx.fillStyle = getComputedStyle(canvas).color || '#334155';
+        ctx.fillText(n.name.length > 35 ? n.name.slice(0, 34) + '…' : n.name, n.x + 10, n.y + 4);
+      }
+    }
+    ctx.globalAlpha = 1; zoomText.textContent = Math.round(scale * 100) + '%';
+  }
+  function simulate() {
+    const strength = 1 - ticks / 180;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = b.x - a.x, dy = b.y - a.y;
+      const d2 = Math.max(25, dx * dx + dy * dy), f = 950 * strength / d2;
+      if (!dx && !dy) dx = 1;
+      a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+    }
+    for (const e of edges) {
+      const a = e.a, b = e.b, dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      const f = (d - 65) * .018 * strength / d;
+      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const n of nodes) {
+      n.vx = (n.vx - n.x * .001 * strength) * .75; n.vy = (n.vy - n.y * .001 * strength) * .75;
+      if (n !== dragging) { n.x += Math.max(-12, Math.min(12, n.vx)); n.y += Math.max(-12, Math.min(12, n.vy)); }
+    }
+  }
+  function animate() {
+    cancelAnimationFrame(frame); ticks = 0;
+    const step = () => {
+      if (!view.isConnected) return;
+      simulate(); ticks++; paint();
+      if (ticks < 180) frame = requestAnimationFrame(step);
+      else fit();
+    };
+    frame = requestAnimationFrame(step);
+  }
+  function select(n) {
+    selected = n; detail.replaceChildren();
+    if (!n) { detail.append(make('p', '', 'Select a node to explore its connections.')); paint(); return; }
+    detail.append(make('strong', '', n.name), button('Clear selection', () => select(null)));
+    const related = edges.filter(e => e.a === n || e.b === n);
+    detail.append(make('p', '', plural(related.length, 'connection')));
+    for (const e of related.slice(0, 100)) {
+      const other = e.a === n ? e.b : e.a;
+      detail.append(button((e.a === n ? '→ ' : '← ') + other.name + (e.label ? ' · ' + e.label : ''), () => {
+        select(other); tx = width / 2 - other.x * scale; ty = height / 2 - other.y * scale; paint();
+      }));
+    }
+    paint();
+  }
+  function locate(x, y) {
+    let best = null, dist = Math.max(9, 10 / scale);
+    const wx = (x - tx) / scale, wy = (y - ty) / scale;
+    for (const n of nodes) { const d = Math.hypot(n.x - wx, n.y - wy); if (d < dist) { best = n; dist = d; } }
+    return best;
+  }
+  const point = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener('wheel', e => { e.preventDefault(); const [x,y] = point(e); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, x, y); }, { passive: false });
+  canvas.addEventListener('pointerdown', e => {
+    const [x,y] = point(e); pointer = { x,y, moved: false }; dragging = locate(x,y); canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!pointer) return;
+    const [x,y] = point(e), dx = x - pointer.x, dy = y - pointer.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) pointer.moved = true;
+    if (dragging) { dragging.x += dx / scale; dragging.y += dy / scale; dragging.vx = dragging.vy = 0; }
+    else { tx += dx; ty += dy; }
+    pointer.x = x; pointer.y = y; paint();
+  });
+  const release = () => { if (pointer && !pointer.moved) select(dragging); pointer = null; dragging = null; };
+  canvas.addEventListener('pointerup', release); canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('keydown', e => {
+    if (e.key === '+' || e.key === '=') zoomAt(1.25, width/2, height/2);
+    else if (e.key === '-') zoomAt(.8, width/2, height/2);
+    else if (e.key === '0') fit(); else return;
+    e.preventDefault();
+  });
+  search.addEventListener('input', () => {
+    matches.replaceChildren();
+    const q = search.value.trim().toLocaleLowerCase(); if (!q) return;
+    for (const n of nodes.filter(n => n.name.toLocaleLowerCase().includes(q)).slice(0, 20)) {
+      matches.append(button(n.name, () => { select(n); tx = width/2 - n.x*scale; ty = height/2 - n.y*scale; paint(); matches.replaceChildren(); }));
+    }
+    if (!matches.childNodes.length) matches.append(make('p', '', 'No matching nodes.'));
+  });
+  function resize() {
+    const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    width = Math.max(1, rect.width); height = Math.max(1, rect.height);
+    canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr); fit();
+  }
+  function load() {
+    cancelAnimationFrame(frame);
+    const map = new Map(); edges = []; let omitted = 0;
+    for (const row of s.data) {
+      const a = (row[options.from] || '').trim(), b = (row[options.to] || '').trim();
+      if (!a || !b || edges.length >= 1500 || map.size + Number(!map.has(a)) + Number(!map.has(b) && a !== b) > 400) { omitted++; continue; }
+      for (const name of [a,b]) if (!map.has(name)) map.set(name, { name });
+      edges.push({ a: map.get(a), b: map.get(b), label: options.label < 0 ? '' : (row[options.label] || '').trim() });
+    }
+    nodes = [...map.values()]; selected = null; matches.replaceChildren(); search.value = ''; seed();
+    info.textContent = plural(nodes.length, 'node') + ' · ' + plural(edges.length, 'edge') +
+      (omitted ? ' · ' + fmt(omitted) + ' rows omitted (empty endpoints or limit)' : '') +
+      ' · Limit 400 nodes and 1,500 edges. Drag to pan or move nodes. Scroll to zoom.';
+    select(null); resize(); animate();
+  }
+  view.append(bar, info, surface); (s.host || output).replaceChildren(view);
+  const observer = new ResizeObserver(() => { if (!view.isConnected) { observer.disconnect(); cancelAnimationFrame(frame); return; } resize(); });
+  observer.observe(canvas); load();
+}
 const csvMake = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
 function buildCsvView() {
@@ -1150,6 +1423,10 @@ function buildCsvView() {
   const blank = Array.from({ length: s.width }, (_, i) => `Column ${i + 1}`);
   s.head = s.header && s.rows.length ? blank.map((b, i) => (s.rows[0][i] || '').trim() || b) : blank;
   s.data = s.header ? s.rows.slice(1) : s.rows;
+  if (!s.kind && s.width >= 2) {
+    if (!csvGraphOptions || csvGraphOptions.path !== s.path) csvGraphOptions = { path: s.path, graph: false, from: 0, to: 1, label: -1 };
+    if (csvGraphOptions.graph) { renderCsvGraph(s); return; }
+  }
   // Columns that hold numbers (most filled cells) sort as numbers and line up on the right.
   s.numeric = s.head.map((_, c) => {
     let filled = 0, num = 0;
@@ -1234,6 +1511,12 @@ function buildCsvView() {
   save.type = 'button';
   save.title = 'Save the shown columns of the rows the filters keep, in this order, as a CSV file';
   bar.append(search, colsWrap);
+  if (!s.kind && s.width >= 2) {
+    const graphBtn = make('button', 'csv-btn', '◇ Graph');
+    graphBtn.type = 'button';
+    graphBtn.addEventListener('click', () => { csvGraphOptions.graph = true; buildCsvView(); });
+    bar.append(graphBtn);
+  }
   if (!s.kind || s.kind === 'xlsx') bar.append(headerLabel);      // JSON and XML tables name their columns themselves
   bar.append(clear);
   const sub = make('div', 'csv-bar csv-subbar');
@@ -1444,6 +1727,12 @@ function updateCsvStats() {
   const stats = document.getElementById('stats');
   if (!s || !isSpecialDoc(currentPath || '')) return;
   const group = (title, text) => { const g = document.createElement('span'); g.className = 'group'; g.title = title; g.textContent = text; return g; };
+  if (!s.kind && csvGraphOptions?.path === s.path && csvGraphOptions.graph) {
+    stats.replaceChildren(group('Source table', `Graph from ${plural(s.data.length, 'row')} · ${plural(s.width, 'column')}`),
+      group('Graph rendering', 'Directed nodes and edges · cell values are shown as text'));
+    finishStats(stats);
+    return;
+  }
   stats.replaceChildren(
     s.kind
       ? group('What is shown as a table', `${{ json: 'JSON', xml: 'XML', xlsx: 'Excel' }[s.kind]} table from ${s.label}: ${plural(s.data.length, 'row')} · ${plural(s.width, 'column')}`)
@@ -1846,7 +2135,9 @@ const FILE_TYPES = [
   { id: 'config', icon: '⚙',  label: 'Config',          exts: ['yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'properties', 'env', 'editorconfig', 'gitignore', 'gitattributes', 'npmrc'] },
   { id: 'text',   icon: '🗎',  label: 'Text and logs',   exts: ['txt', 'text', 'log', 'out', 'rst'] },
   // Appended so stored type-filter bitmasks for existing categories retain their meaning.
-  { id: 'html',   icon: '🌐', label: 'HTML',            exts: ['html', 'htm'] }
+  { id: 'html',   icon: '🌐', label: 'HTML',            exts: ['html', 'htm'] },
+  { id: 'tex',    icon: 'TeX', label: 'TeX',            exts: ['tex', 'latex'] },
+  { id: 'graph',  icon: '◇',   label: 'Mermaid graphs', exts: ['mmd', 'mermaid'] }
 ];
 const TYPE_BY_EXT = new Map(FILE_TYPES.flatMap(t => t.exts.map(e => [e, t])));
 const extOf = p => { const m = /\.([^./\\]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : ''; };
@@ -1919,6 +2210,21 @@ function hljsBatch(hljs) {
 if (window.hljs && !hljs.getLanguage('powershell')) hljs.registerLanguage('powershell', hljsPowerShell);
 if (window.hljs && !hljs.getLanguage('dos')) hljs.registerLanguage('dos', hljsBatch);
 
+// TeX is displayed as source only; macros, included files and shell-escape commands never run.
+function hljsLatex(hljs) {
+  return {
+    name: 'LaTeX',
+    aliases: ['tex'],
+    contains: [
+      { scope: 'meta', match: /\\(?:begin|end)\s*\{[^}\r\n]*\}/ },
+      { scope: 'keyword', match: /\\(?:[A-Za-z@]+|.)/ },
+      hljs.COMMENT(/%/, /$/),
+      { scope: 'number', match: /\b\d+(?:\.\d+)?\b/ }
+    ]
+  };
+}
+if (window.hljs && !hljs.getLanguage('latex')) hljs.registerLanguage('latex', hljsLatex);
+
 // highlight.js language for each extension (the bundled build plus the two grammars above; others show as plain text).
 const CODE_LANG = { py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript',
                     cs: 'csharp', java: 'java', kt: 'kotlin', sql: 'sql', sh: 'bash', bash: 'bash', c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cc: 'cpp',
@@ -1926,13 +2232,60 @@ const CODE_LANG = { py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'jav
                     css: 'css', scss: 'scss', less: 'less', vue: 'xml', diff: 'diff', patch: 'diff', yaml: 'yaml', yml: 'yaml', toml: 'ini', ini: 'ini',
                     cfg: 'ini', conf: 'ini', properties: 'ini', env: 'bash', editorconfig: 'ini', npmrc: 'ini', xml: 'xml', xsd: 'xml', xsl: 'xml',
                     xslt: 'xml', config: 'xml', csproj: 'xml', vbproj: 'xml', fsproj: 'xml', props: 'xml', targets: 'xml', resx: 'xml', nuspec: 'xml',
-                    ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', bat: 'dos', cmd: 'dos' };
+                    ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', bat: 'dos', cmd: 'dos', tex: 'latex', latex: 'latex' };
 const LANG_NAMES = { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', csharp: 'C#', java: 'Java', kotlin: 'Kotlin', sql: 'SQL',
                      bash: 'Shell', c: 'C', cpp: 'C++', go: 'Go', rust: 'Rust', ruby: 'Ruby', php: 'PHP', swift: 'Swift', vbnet: 'VB.NET', r: 'R',
                      lua: 'Lua', perl: 'Perl', xml: 'XML / HTML', css: 'CSS', scss: 'SCSS', less: 'Less', diff: 'Diff', yaml: 'YAML', ini: 'INI / TOML',
-                     powershell: 'PowerShell', dos: 'Batch' };
+                     powershell: 'PowerShell', dos: 'Batch', latex: 'LaTeX' };
 let specialStats = null;        // the status line of the open non-Markdown file
 let currentBinary = null;       // bytes of an open Excel file
+let graphSourcePath = null;
+
+function renderGraphDocument() {
+  const path = currentPath;
+  const source = currentSource;
+  const view = csvMake('div', 'code-file');
+  const bar = csvMake('div', 'csv-bar');
+  const modes = csvMake('div', 'json-modes');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Graph file view');
+  const showingSource = graphSourcePath === path;
+  for (const [label, selected] of [['</> Source', showingSource], ['◇ Graph', !showingSource]]) {
+    const button = csvMake('button', 'csv-btn' + (selected ? ' on' : ''), label);
+    button.type = 'button';
+    button.setAttribute('aria-pressed', String(selected));
+    button.addEventListener('click', () => {
+      graphSourcePath = label === '</> Source' ? path : null;
+      renderGraphDocument();
+      if (specialStats) specialStats();
+    });
+    modes.append(button);
+  }
+  bar.append(modes, csvMake('span', 'csv-info', 'Mermaid graph · rendered locally'));
+  const stats = () => statsLine([['What this file holds', `Mermaid: ${plural(source.split(/\r?\n/).length, 'line')} · ${fmt(source.length)} characters`],
+    ['How this file is shown', showingSource ? 'Source text' : 'Local graph preview · click the diagram to enlarge']]);
+  specialStats = stats;
+  view.append(bar);
+  if (showingSource) {
+    const pre = csvMake('pre', 'graph-source');
+    pre.textContent = source;
+    view.append(pre);
+    output.replaceChildren(view);
+    return;
+  }
+  const diagram = csvMake('pre', 'mermaid');
+  diagram.textContent = source;
+  view.append(diagram);
+  output.replaceChildren(view);
+  renderDiagrams(view).then(() => {
+    if (!view.isConnected) return;
+    markZoomable(view);
+    if (!diagram.querySelector('svg')) {
+      const note = csvMake('p', 'csv-info', 'Graph could not be rendered. Check the Mermaid syntax in Source view.');
+      view.prepend(note);
+    }
+  });
+}
 
 function renderSpecialDocument() {
   const t = typeOf(currentPath);
@@ -1943,6 +2296,7 @@ function renderSpecialDocument() {
   else if (t.id === 'json') { renderJsonDocument(); specialStats = updateJsonStats; }
   else if (t.id === 'xml') { renderXmlDocument(); specialStats = updateXmlStats; }
   else if (t.id === 'xlsx') renderXlsxDocument();
+  else if (t.id === 'graph') renderGraphDocument();
   else if (t.id === 'ipynb') renderNotebookDocument();
   else renderCodeDocument(t);
 }
@@ -1971,6 +2325,7 @@ function markupCodeNote() {
 const CODE_RICH = 2e6;           // up to this many characters: colours; above: plain text
 let codeWrap = false;
 let htmlPreviewPath = null;
+let texPreviewPath = null;
 
 // ---- minified code laid out for reading (with Wrap long lines on). Only whitespace is added: line breaks and
 // indentation. Strings, template text, regular expressions and comments are copied exactly as they are, and if
@@ -2261,12 +2616,211 @@ function renderHtmlPreview() {
   return frame;
 }
 
+// A deliberately small, offline TeX preview. It renders common prose, headings, lists and math;
+// it never expands user macros, opens included files/packages, follows links or invokes a TeX engine.
+const TEX_PREVIEW_LIMIT = 1e6;
+function texWithoutComments(source) {
+  let out = '', slashes = 0, comment = false;
+  for (const ch of source) {
+    if (ch === '\r' || ch === '\n') { comment = false; out += ch; slashes = 0; continue; }
+    if (comment) continue;
+    if (ch === '%' && slashes % 2 === 0) { comment = true; continue; }
+    out += ch;
+    slashes = ch === '\\' ? slashes + 1 : 0;
+  }
+  return out;
+}
+
+function texReadGroup(source, start) {
+  if (source[start] !== '{') return null;
+  let depth = 0;
+  for (let i = start; i < source.length; i++) {
+    let slashes = 0;
+    for (let j = i - 1; j >= start && source[j] === '\\'; j--) slashes++;
+    if (slashes % 2 === 0 && source[i] === '{') depth++;
+    else if (slashes % 2 === 0 && source[i] === '}' && --depth === 0)
+      return { value: source.slice(start + 1, i), next: i + 1 };
+  }
+  return null;
+}
+
+function texFindUnescaped(source, token, from) {
+  for (let i = from; i <= source.length - token.length; i++) {
+    if (!source.startsWith(token, i)) continue;
+    let slashes = 0;
+    for (let j = i - 1; j >= 0 && source[j] === '\\'; j--) slashes++;
+    if (slashes % 2 === 0) return i;
+  }
+  return -1;
+}
+
+function texCommandArgument(source, name) {
+  const marker = '\\' + name;
+  let at = source.indexOf(marker);
+  while (at >= 0) {
+    let i = at + marker.length;
+    if (/[A-Za-z@]/.test(source[i] || '')) { at = source.indexOf(marker, at + 1); continue; }
+    if (source[i] === '*') i++;
+    while (/\s/.test(source[i] || '')) i++;
+    const group = texReadGroup(source, i);
+    if (group) return group.value;
+    at = source.indexOf(marker, at + 1);
+  }
+  return '';
+}
+
+function texInlineHtml(source, state, depth = 0) {
+  if (depth > 12) return esc(source);
+  let html = '';
+  const formatting = { textbf: 'strong', textit: 'em', emph: 'em', underline: 'u', texttt: 'code', textrm: 'span', textsf: 'span', mbox: 'span' };
+  const symbols = { '%': '%', '&': '&', '#': '#', '$': '$', '_': '_', '{': '{', '}': '}', ',': ' ', ';': ' ', '!': '', '~': ' ', '^': '^' };
+  for (let i = 0; i < source.length;) {
+    if (source[i] === '$') {
+      const close = texFindUnescaped(source, '$', i + 1);
+      if (close >= 0) { html += renderMath(source.slice(i + 1, close), false); i = close + 1; continue; }
+      html += esc('$'); i++; continue;
+    }
+    if (source[i] !== '\\') { html += esc(source[i++]); continue; }
+    if (source.startsWith('\\(', i)) {
+      const close = texFindUnescaped(source, '\\)', i + 2);
+      if (close >= 0) { html += renderMath(source.slice(i + 2, close), false); i = close + 2; continue; }
+    }
+    if (source.startsWith('\\\\', i)) { html += '<br>'; i += 2; continue; }
+    const command = /^([A-Za-z@]+|.)/.exec(source.slice(i + 1));
+    if (!command) { html += esc('\\'); i++; continue; }
+    const name = command[1], end = i + 1 + name.length;
+    if (Object.prototype.hasOwnProperty.call(symbols, name)) { html += esc(symbols[name]); i = end; continue; }
+    if (name === 'LaTeX' || name === 'TeX') { html += name; i = end; continue; }
+    if (['maketitle', 'noindent', 'par', 'newpage', 'clearpage', 'bigskip', 'medskip', 'smallskip'].includes(name)) {
+      html += name === 'par' ? '<br><br>' : ''; i = end; continue;
+    }
+    let argAt = end;
+    while (/\s/.test(source[argAt] || '')) argAt++;
+    if (formatting[name]) {
+      const group = texReadGroup(source, argAt);
+      if (group) { const tag = formatting[name]; html += '<' + tag + '>' + texInlineHtml(group.value, state, depth + 1) + '</' + tag + '>'; i = group.next; continue; }
+    }
+    if (name === 'href') {
+      const target = texReadGroup(source, argAt);
+      const label = target && texReadGroup(source, target.next);
+      if (target && label) { state.notes.add('Links are shown as text and are not opened.'); html += texInlineHtml(label.value, state, depth + 1); i = label.next; continue; }
+    }
+    if (name === 'url') {
+      const group = texReadGroup(source, argAt);
+      if (group) { state.notes.add('Links are shown as text and are not opened.'); html += esc(group.value); i = group.next; continue; }
+    }
+    if (['ref', 'eqref', 'pageref', 'cite', 'citep', 'citet'].includes(name)) {
+      const group = texReadGroup(source, argAt);
+      if (group) { html += '<span class="tex-placeholder">[' + esc(name.startsWith('cite') ? 'citation' : 'reference') + ': ' + esc(group.value) + ']</span>'; state.notes.add('References and citations are placeholders.'); i = group.next; continue; }
+    }
+    if (['label', 'index'].includes(name)) {
+      const group = texReadGroup(source, argAt);
+      if (group) { state.notes.add('Labels and indexes are not generated.'); i = group.next; continue; }
+    }
+    if (name === 'item' || name === 'usepackage' || name === 'documentclass') { i = end; continue; }
+    state.unsupported.add('\\' + name);
+    html += '<code class="tex-unsupported">' + esc('\\' + name) + '</code>';
+    const group = texReadGroup(source, argAt);
+    if (group) { html += '{' + texInlineHtml(group.value, state, depth + 1) + '}'; i = group.next; }
+    else i = end;
+  }
+  return html;
+}
+
+function texRenderFlow(source, host, state) {
+  const blocks = /\\begin\{(equation\*?|align\*?|gather\*?|multline\*?)\}([\s\S]*?)\\end\{\1\}|\\begin\{(itemize|enumerate)\}([\s\S]*?)\\end\{\3\}|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$|^[ \t]*\\(section|subsection|subsubsection|paragraph)\*?[ \t]*\{((?:[^{}\r\n]|\{[^{}\r\n]*\})*)\}[ \t]*$/gm;
+  const addProse = text => {
+    for (const part of text.split(/\r?\n\s*\r?\n/)) {
+      const value = part.trim();
+      if (!value) continue;
+      const p = document.createElement('p');
+      p.innerHTML = texInlineHtml(value.replace(/\r?\n/g, ' '), state);
+      host.append(p);
+    }
+  };
+  let at = 0, match;
+  while ((match = blocks.exec(source))) {
+    addProse(source.slice(at, match.index));
+    if (match[1]) {
+      const math = document.createElement('div');
+      math.className = 'tex-math';
+      math.innerHTML = renderMath(match[2], true);
+      host.append(math);
+    } else if (match[3]) {
+      const list = document.createElement(match[3] === 'itemize' ? 'ul' : 'ol');
+      const items = match[4].split(/\\item(?:\[[^\]]*\])?/).slice(1);
+      for (const item of items) {
+        if (!item.trim()) continue;
+        const li = document.createElement('li');
+        li.innerHTML = texInlineHtml(item.trim(), state);
+        list.append(li);
+      }
+      host.append(list);
+    } else if (match[5] !== undefined || match[6] !== undefined) {
+      const math = document.createElement('div');
+      math.className = 'tex-math';
+      math.innerHTML = renderMath(match[5] !== undefined ? match[5] : match[6], true);
+      host.append(math);
+    } else {
+      const tags = { section: 'h2', subsection: 'h3', subsubsection: 'h4', paragraph: 'h5' };
+      const heading = document.createElement(tags[match[7]] || 'h2');
+      heading.innerHTML = texInlineHtml(match[8], state);
+      host.append(heading);
+    }
+    at = blocks.lastIndex;
+  }
+  addProse(source.slice(at));
+}
+
+function renderTexPreview(source) {
+  const preview = document.createElement('div');
+  preview.className = 'tex-preview';
+  const note = document.createElement('div');
+  note.className = 'tex-preview-note';
+  note.textContent = 'Safe, limited preview: common text, headings, lists and math are rendered with bundled KaTeX. This is not a TeX compilation; packages, user macros, included files, graphics and shell-escape commands are not run.';
+  preview.append(note);
+  const sheet = document.createElement('article');
+  sheet.className = 'tex-preview-sheet';
+  preview.append(sheet);
+  if (source.length > TEX_PREVIEW_LIMIT) {
+    sheet.textContent = 'This file is too large for the in-app TeX preview. Use Source view to read it.';
+    return preview;
+  }
+  const clean = texWithoutComments(source);
+  const start = /\\begin\s*\{document\}/.exec(clean);
+  const preamble = start ? clean.slice(0, start.index) : '';
+  let body = start ? clean.slice(start.index + start[0].length) : clean;
+  const finish = /\\end\s*\{document\}/.exec(body);
+  if (finish) body = body.slice(0, finish.index);
+  const state = { unsupported: new Set(), notes: new Set() };
+  const title = texCommandArgument(preamble, 'title');
+  const author = texCommandArgument(preamble, 'author');
+  const date = texCommandArgument(preamble, 'date');
+  if (title && /\\maketitle\b/.test(body)) {
+    const header = document.createElement('header');
+    const h = document.createElement('h1'); h.innerHTML = texInlineHtml(title, state); header.append(h);
+    if (author) { const p = document.createElement('p'); p.innerHTML = texInlineHtml(author, state); header.append(p); }
+    if (date && date !== '\\today') { const p = document.createElement('p'); p.innerHTML = texInlineHtml(date, state); header.append(p); }
+    sheet.append(header);
+  }
+  body = body.replace(/\\maketitle\b/g, '');
+  texRenderFlow(body, sheet, state);
+  const details = [];
+  if (state.unsupported.size) details.push('Commands shown literally: ' + [...state.unsupported].slice(0, 10).join(', ') + (state.unsupported.size > 10 ? ', …' : '.'));
+  details.push(...state.notes);
+  if (details.length) note.textContent += ' ' + details.join(' ');
+  if (!sheet.childNodes.length) { const p = document.createElement('p'); p.textContent = 'No supported document content was found. Switch to Source to inspect the TeX.'; sheet.append(p); }
+  return preview;
+}
+
 function renderCodeDocument(t) {
   const make = csvMake;
   const text = currentSource.replace(/^﻿/, '');
   const ext = extOf(currentPath);
   const htmlSource = ext === 'html' || ext === 'htm';
+  const texSource = ext === 'tex' || ext === 'latex';
   const previewing = htmlSource && htmlPreviewPath === currentPath;
+  const texPreviewing = texSource && texPreviewPath === currentPath;
   let lang = t.id === 'text' ? null : CODE_LANG[ext] || null;
   if (lang && !(window.hljs && hljs.getLanguage(lang))) lang = null;
   const countLines = s => s === '' ? 0 : s.split(/\r\n|\n|\r/).length - (/(\r\n|\n|\r)$/.test(s) ? 1 : 0);
@@ -2279,7 +2833,7 @@ function renderCodeDocument(t) {
   const view = make('div', 'code-file');
   const bar = make('div', 'csv-bar');
   let wrapBox = null;
-  if (!previewing) {
+  if (!previewing && !texPreviewing) {
     const wrapLabel = make('label', 'csv-option');
     wrapBox = make('input');
     wrapBox.type = 'checkbox';
@@ -2304,6 +2858,23 @@ function renderCodeDocument(t) {
       ? 'Sandboxed preview — local styles and pictures only; scripts and external requests are blocked'
       : 'Source view — this file is shown as text by default'));
   }
+  if (texSource) {
+    const modes = make('div', 'json-modes');
+    modes.setAttribute('role', 'group');
+    modes.setAttribute('aria-label', 'TeX file view');
+    const sourceBtn = make('button', 'csv-btn' + (!texPreviewing ? ' on' : ''), '</> Source');
+    sourceBtn.type = 'button';
+    sourceBtn.setAttribute('aria-pressed', String(!texPreviewing));
+    const previewBtn = make('button', 'csv-btn' + (texPreviewing ? ' on' : ''), '∑ Preview');
+    previewBtn.type = 'button';
+    previewBtn.setAttribute('aria-pressed', String(texPreviewing));
+    sourceBtn.addEventListener('click', () => { texPreviewPath = null; renderCodeDocument(t); if (specialStats) specialStats(); });
+    previewBtn.addEventListener('click', () => { texPreviewPath = currentPath; renderCodeDocument(t); if (specialStats) specialStats(); });
+    modes.append(sourceBtn, previewBtn);
+    bar.append(modes, make('span', 'csv-info', texPreviewing
+      ? 'Safe limited preview — rendered with bundled KaTeX; this is not a full TeX compilation'
+      : 'Source view — TeX is shown as text by default'));
+  }
   if (laidOut) bar.append(make('span', 'csv-info code-laid-out', 'Minified file laid out for reading: line breaks and indentation added here only — the file is unchanged'));
   const body = make('div', 'code-body' + (codeWrap ? ' wrap' : ''));
   const gutter = make('pre', 'code-gutter');
@@ -2320,7 +2891,7 @@ function renderCodeDocument(t) {
   }
   pre.append(code);
   body.append(gutter, pre);
-  view.append(bar, previewing ? renderHtmlPreview() : body);
+  view.append(bar, previewing ? renderHtmlPreview() : texPreviewing ? renderTexPreview(text) : body);
   output.replaceChildren(view);
   if (!previewing && shown.length <= CODE_RICH) markHiddenChars(code); // hidden and text-direction characters stay visible (Trojan Source)
   if (wrapBox) wrapBox.addEventListener('change', () => {
@@ -2331,10 +2902,11 @@ function renderCodeDocument(t) {
   specialStats = () => {
     const what = t.id === 'html' ? 'HTML' : t.id === 'text' ? 'Text' : t.id === 'config' ? 'Config' : 'Code';
     statsLine([
-      ['What this file holds', `${what}${lang ? ` (${LANG_NAMES[lang] || lang})` : ''}: ${plural(lines, 'line')} · ${fmt(text.length)} characters` +
+      ['What this file holds', `${texSource ? 'TeX' : what}${lang ? ` (${LANG_NAMES[lang] || lang})` : ''}: ${plural(lines, 'line')} · ${fmt(text.length)} characters` +
                                (minKind ? ' · minified' + (laidOut ? ` (laid out: ${plural(shownLines, 'line')})` : '') : '') +
                                (shown.length > CODE_RICH && lang ? ' · large file: shown without colours' : '')],
       previewing ? ['How this file is shown', 'Sandboxed HTML preview: CSS cannot run scripts; only filtered local styles and pictures can load']
+        : texPreviewing ? ['How this file is shown', 'Limited TeX preview: common text and math are rendered locally; macros, packages, included files and shell escape are not run']
         : markupCodeNote() || ['How this file is shown', t.id === 'code' ? 'Shown as text only: nothing in it is run' : 'Shown as plain text: nothing in it can run, link or load anything']]);
   };
 }

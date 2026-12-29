@@ -54,6 +54,7 @@ if ($running.Count) {
 # bytes, so a changed checker never gets to report "no changes". Changes nobody meant to make should not get
 # built and signed unnoticed; changes you made or pulled yourself just need a Y.
 $projectRoot = Split-Path $here -Parent
+Write-Host 'ReadSafe Viewer installer: checking the project folder...'
 $psExe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $checkRecorded = @(
     '$env:PSModulePath = $PSHOME + ''\Modules'''
@@ -88,6 +89,7 @@ switch (Invoke-RecordedChecker -Quiet) {
 # Record the SHA-256 of every project file before the build. Setup carries it into Program Files, next to the
 # program, where only an administrator can change it.
 New-Item -ItemType Directory -Force $dist | Out-Null
+Write-Host 'Recording project files and building the signed Setup. Windows may ask you to approve signing.'
 $recordFile = Join-Path $dist 'source-manifest.txt'
 & (Join-Path $scriptDir 'check-source.ps1') -Write $recordFile
 if ($LASTEXITCODE -ne 0) { Write-Host 'The project files could not be recorded; nothing was installed.'; exit 1 }
