@@ -4698,7 +4698,7 @@ const OVERLAY_STYLE = /position\s*:\s*(fixed|absolute|sticky)|z-index\s*:/i;
 const TROJAN_BIDI = /[\u202A-\u202E\u2066-\u2069]/g;
 const FOREIGN_LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]/u;
 
-function checkSafety(source) {
+function checkSafety(source, path = currentPath) {
   const text = source.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
   const found = new Map();
   const lineAt = idx => idx < 0 ? null : source.slice(0, idx).split(/\r\n|\r|\n/).length;
@@ -4722,7 +4722,7 @@ function checkSafety(source) {
 
   let doc = null;
   // XML and HTML files are read as they are (as Markdown, an indented <script> would turn into a code example).
-  const markup = isRunnableMarkup(currentPath), xmlMarkup = markup && typeOf(currentPath).id === 'xml';
+  const markup = isRunnableMarkup(path), xmlMarkup = markup && typeOf(path).id === 'xml';
   try { doc = new DOMParser().parseFromString(`<!DOCTYPE html><body>${markup ? text : md.parse(text)}`, 'text/html'); } catch (e) { console.warn('Safety:', e); }
 
   if (doc) {
@@ -5015,7 +5015,7 @@ function checkSafety(source) {
 
   // XML: entities, external DTDs, XInclude and stylesheets. None of them is used here (the file is read without its
   // DOCTYPE and shown as data), but other XML programs and browsers act on them. Read from the text, never expanded.
-  const xmlFile = !!currentPath && (typeOf(currentPath) || {}).id === 'xml';
+  const xmlFile = !!path && (typeOf(path) || {}).id === 'xml';
   if (xmlFile) {
     const XML_CHECK = SAFETY_CHECKS[15];
     const notUsed = 'Not used here: the file is shown as text and every reference as written.';
@@ -6218,6 +6218,95 @@ document.getElementById('recentClose').addEventListener('click', () => recentDlg
 document.getElementById('recentClear').addEventListener('click', () => showRecent('clear'));
 for (const control of [recentEnabled, recentLimit]) control.addEventListener('change', () =>
   showRecent('settings', { enabled: recentEnabled.checked ? 'on' : 'off', limit: recentLimit.value }));
+// Folder dashboard reuses the document checks without changing the open document or origin state.
+const securityDlg = document.getElementById('securityDashDlg');
+const securityStatus = document.getElementById('securityDashStatus');
+const securityResults = document.getElementById('securityDashResults');
+const securityScan = document.getElementById('securityDashScan');
+const securityCancel = document.getElementById('securityDashCancel');
+let securityRun = 0;
+document.getElementById('securityDashBtn').addEventListener('click', () => {
+  securityDlg.showModal(); securityStatus.textContent = 'Scan the current folder to review content findings.';
+});
+document.getElementById('securityDashClose').addEventListener('click', () => securityDlg.close());
+securityDlg.addEventListener('close', () => { securityRun++; securityScan.disabled = false; securityCancel.disabled = true; });
+securityCancel.addEventListener('click', () => {
+  securityRun++; securityScan.disabled = false; securityCancel.disabled = true;
+  securityStatus.textContent = 'Scan cancelled. Results below are partial.';
+});
+async function securityJump(path, line) {
+  securityDlg.close();
+  if (!await openDoc(path)) return;
+  if (line && MD_RE.test(path)) { showSourceLine(line); return; }
+  if (line) {
+    const dlg = document.getElementById('crossLineDlg');
+    document.getElementById('crossLinePath').textContent = path + ' · line ' + fmt(line);
+    document.getElementById('crossLineText').textContent = currentSource.split(/\r\n|\r|\n/)[line - 1] || '';
+    dlg.showModal();
+  }
+}
+securityScan.addEventListener('click', async () => {
+  const run = ++securityRun;
+  const paths = mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx' && !SKIP_DIRS.test(p));
+  let scanned = 0, skipped = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
+  const findings = [];
+  securityResults.replaceChildren(); securityScan.disabled = true; securityCancel.disabled = false;
+  try {
+    for (let i = 0; i < paths.length; i++) {
+      if (run !== securityRun) return;
+      securityStatus.textContent = 'Scanning ' + fmt(i + 1) + ' of ' + fmt(paths.length);
+      const path = paths[i], text = await readFolderSearchText(path);
+      if (run !== securityRun) return;
+      if (text === null) { skipped++; continue; }
+      if (!text.trim()) { empty++; scanned++; continue; }
+      let report;
+      try { report = checkSafety(text, path); } catch { skipped++; continue; }
+      scanned++;
+      risk += report.counts.risk; caution += report.counts.caution; notes += report.counts.note;
+      if (report.findings.length) { flagged++; findings.push({ path, report }); }
+    }
+    if (run !== securityRun) return;
+    const order = { risk: 0, caution: 1, safe: 2 };
+    findings.sort((a,b) => order[a.report.level] - order[b.report.level] || a.path.localeCompare(b.path));
+    securityStatus.textContent = fmt(scanned) + ' scanned (' + fmt(empty) + ' empty) · ' + fmt(skipped) +
+      ' skipped · ' + fmt(flagged) + ' files with findings · ' + fmt(risk) + ' risks · ' +
+      fmt(caution) + ' cautions · ' + fmt(notes) + ' notes. Excel and files over 2 MB are not scanned.';
+    const summary = csvMake('div', 'csv-bar');
+    const select = csvMake('select', 'csv-btn'); select.setAttribute('aria-label', 'Filter findings by severity');
+    for (const [v, label] of [['all','All findings'],['risk','Risks'],['caution','Cautions'],['note','Notes']]) {
+      const option = csvMake('option', '', label); option.value = v; select.append(option);
+    }
+    summary.append(select); securityResults.append(summary);
+    const list = csvMake('div', 'csv-connections'); securityResults.append(list);
+    function render() {
+      list.replaceChildren();
+      let rendered = 0;
+      for (const item of findings) {
+        const fs = item.report.findings.filter(f => select.value === 'all' || f.level === select.value);
+        if (!fs.length) continue;
+        if (rendered++ >= 500) { list.append(csvMake('p', 'csv-info', 'Display limited to 500 files. Filter by severity to narrow results.')); break; }
+        const card = csvMake('details', 'csv-analysis');
+        card.append(csvMake('summary', '', item.path + ' · ' + item.report.level));
+        for (const f of fs) {
+          const section = csvMake('div', 'csv-profile-card');
+          section.append(csvMake('strong', '', f.level.toUpperCase() + ' · ' + f.title + ' (' + fmt(f.count) + ')'),
+            csvMake('p', 'csv-info', f.why));
+          for (const it of f.items) {
+            const row = csvMake('button', 'folder-find-result', (it.line ? 'Line ' + fmt(it.line) + ' · ' : '') + it.what);
+            row.type = 'button'; row.addEventListener('click', () => securityJump(item.path, it.line)); section.append(row);
+          }
+          if (f.count > f.items.length) section.append(csvMake('p', 'csv-info', 'Additional occurrences: ' + fmt(f.count - f.items.length)));
+          card.append(section);
+        }
+        const open = csvMake('button', 'csv-btn', 'Open file'); open.type = 'button';
+        open.addEventListener('click', () => securityJump(item.path, null)); card.append(open); list.append(card);
+      }
+      if (!rendered) list.append(csvMake('p', 'csv-info', 'No findings in this category.'));
+    }
+    select.addEventListener('change', render); render();
+  } catch (e) { if (run === securityRun) securityStatus.textContent = 'Scan failed: ' + e.message; }
+  finally { if (run === securityRun) { securityScan.disabled = false; securityCancel.disabled = true; } }
+});
 // Identifier search uses the same bounded, scoped reader as folder Find.
 const crossDlg = document.getElementById('crossRefDlg');
 const crossQuery = document.getElementById('crossRefQuery');

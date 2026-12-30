@@ -665,8 +665,8 @@
     .csv-connection-arrow { color: var(--muted); overflow-wrap: anywhere; }
     #dependencyMapDlg { width: min(900px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
-    #crossRefDlg, #recentDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
-    #crossRefDlg::backdrop, #recentDlg::backdrop { background: rgba(0,0,0,.45); }
+    #crossRefDlg, #recentDlg, #securityDashDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #crossRefDlg::backdrop, #recentDlg::backdrop, #securityDashDlg::backdrop { background: rgba(0,0,0,.45); }
     #crossRefQuery { flex: 1; min-width: 10rem; }
     #dependencyResults { margin-top: 1rem; }
     #dependencyResults .csv-connection-node { white-space: normal; text-align: start; }
@@ -1026,6 +1026,7 @@
         <button id="compareMenuBtn" class="btn secondary" aria-haspopup="menu" aria-expanded="false">⇄ Compare ▾</button>
         <button id="dependencyMapBtn" class="btn secondary" type="button">◇ Folder map</button>
         <button id="crossRefBtn" class="btn secondary" type="button">⌕ Cross-file references</button>
+        <button id="securityDashBtn" class="btn secondary" type="button">🛡 Security dashboard</button>
         <div id="compareMenu" class="menu" role="menu" hidden>
           <div class="menu-label">Compare versions</div>
           <button id="cmpBtn" type="button" role="menuitem" disabled title="Compare two supported text files side by side">📄 Compare files<span>Review differences and file characteristics side by side</span></button>
@@ -1176,6 +1177,17 @@
   </dialog>
 
   <input type="file" id="folderCompareLeftPicker" webkitdirectory directory multiple>
+  <dialog id="securityDashDlg" aria-labelledby="securityDashTitle">
+    <h2 id="securityDashTitle">Folder security dashboard</h2>
+    <p>Review supported text files using the viewer’s content checks. Files stay local and are never executed. This scan does not certify files as safe.</p>
+    <div class="csv-bar">
+      <button id="securityDashScan" class="csv-btn" type="button">Scan folder</button>
+      <button id="securityDashCancel" class="csv-btn" type="button" disabled>Cancel scan</button>
+      <button id="securityDashClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <p id="securityDashStatus" role="status"></p>
+    <div id="securityDashResults" class="csv-connections"></div>
+  </dialog>
   <dialog id="crossRefDlg" aria-labelledby="crossRefTitle">
     <h2 id="crossRefTitle">Cross-file references</h2>
     <p>Find literal identifiers in supported files in the current folder. Files over 2 MB or unavailable files are skipped.</p>
