@@ -1673,6 +1673,73 @@ function renderCsvNetwork(s) {
 }
 const csvMake = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
+// Profile a bounded prefix of rows and columns. Counts refer to the scanned rows.
+function renderDatasetExplorer(s, host) {
+  const make = csvMake, panel = make('details', 'csv-analysis');
+  panel.append(make('summary', '', 'Dataset explorer'));
+  const body = make('div', 'csv-analysis-body'); panel.append(body);
+  let ready = false;
+  panel.addEventListener('toggle', () => {
+    if (!panel.open || ready) return;
+    ready = true;
+    const rows = Math.min(s.data.length, 10000), cols = Math.min(s.width, 100);
+    const profiles = [], signatures = new Set();
+    let duplicateRows = 0;
+    for (let r = 0; r < rows; r++) {
+      const signature = JSON.stringify(s.data[r].slice(0, cols));
+      if (signatures.has(signature)) duplicateRows++; else signatures.add(signature);
+    }
+    for (let c = 0; c < cols; c++) {
+      let missing = 0, numeric = 0, dates = 0, boolean = 0, min = Infinity, max = -Infinity;
+      const counts = new Map(), bins = Array(5).fill(0);
+      for (let r = 0; r < rows; r++) {
+        const v = (s.data[r][c] || '').trim();
+        if (!v) { missing++; continue; }
+        counts.set(v, (counts.get(v) || 0) + 1);
+        const n = sortValue(v);
+        if (n !== null && Number.isFinite(n)) { numeric++; min = Math.min(min,n); max = Math.max(max,n); }
+        if (/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(v) && !Number.isNaN(Date.parse(v))) dates++;
+        if (/^(true|false|yes|no)$/i.test(v)) boolean++;
+      }
+      const filled = rows - missing;
+      const type = !filled ? 'Empty' : numeric === filled ? 'Number' : dates === filled ? 'Date' : boolean === filled ? 'Boolean' : 'Text / mixed';
+      if (type === 'Number') for (const [v, count] of counts) {
+        const n = sortValue(v), bin = max === min ? 0 : Math.min(4, Math.floor((n-min)/(max-min)*5)); bins[bin] += count;
+      }
+      profiles.push({ name: s.head[c], type, missing, distinct: counts.size, min, max, bins,
+        top: [...counts.entries()].sort((a,b) => b[1]-a[1]).slice(0, 5) });
+    }
+    body.append(make('p', 'csv-info', fmt(rows) + ' of ' + fmt(s.data.length) + ' rows scanned · ' +
+      fmt(cols) + ' of ' + fmt(s.width) + ' columns · ' + fmt(duplicateRows) + ' duplicate rows' +
+      (rows < s.data.length || cols < s.width ? ' · Sample uses the first rows and columns. Duplicates compare scanned columns only.' : '')));
+    const list = make('div', 'csv-profile-list');
+    const renderPage = page => {
+      list.replaceChildren();
+      for (const p of profiles.slice(page * 20, (page + 1) * 20)) {
+        const card = make('div', 'csv-profile-card');
+        card.append(make('strong', '', p.name), make('span', 'csv-info', p.type + ' · ' + fmt(p.missing) + ' missing · ' + fmt(p.distinct) + ' distinct'));
+        if (p.type === 'Number') {
+          card.append(make('span', 'csv-info', 'Range ' + p.min + ' to ' + p.max));
+          const chart = make('div', 'csv-profile-bars');
+          const peak = Math.max(1, ...p.bins);
+          p.bins.forEach((n,i) => { const b = make('span'); b.style.height = (4 + 32*n/peak) + 'px'; b.title = 'Range bin ' + (i+1) + ': ' + n; chart.append(b); });
+          card.append(chart);
+        }
+        card.append(make('span', 'csv-info', 'Most frequent'));
+        for (const [v,n] of p.top) card.append(make('span', 'csv-profile-value', v.slice(0,100) + ' × ' + fmt(n)));
+        list.append(card);
+      }
+    };
+    renderPage(0); body.append(list);
+    if (profiles.length > 20) {
+      const pages = make('select', 'csv-btn');
+      for (let i = 0; i < Math.ceil(profiles.length/20); i++) { const o = make('option', '', 'Columns ' + (i*20+1) + '–' + Math.min((i+1)*20,profiles.length)); o.value = i; pages.append(o); }
+      pages.addEventListener('change', () => renderPage(Number(pages.value))); body.append(pages);
+    }
+  });
+  host.append(panel);
+}
+
 function buildCsvView() {
   const s = csvState;
   const make = csvMake;
@@ -1789,7 +1856,9 @@ function buildCsvView() {
   scroll.append(table);
   const more = make('button', 'csv-btn csv-more');
   more.type = 'button';
-  view.append(bar, sub, scroll, more);
+  view.append(bar, sub);
+  if (!s.kind) renderDatasetExplorer(s, view);
+  view.append(scroll, more);
   s.dom = { tbody, info, more, search, filterRow, headRow, colsBtn, list, panel };
   csvBuildHead(s);
 

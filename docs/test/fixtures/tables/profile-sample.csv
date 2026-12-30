@@ -1,0 +1,6 @@
+Name,Amount,Date,Active
+Ada,10,2026-01-01,true
+Sam,20,2026-01-02,false
+Ada,10,2026-01-01,true
+Lee,,2026-01-03,true
+Noah,40,,false
