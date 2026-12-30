@@ -1144,6 +1144,67 @@ function renderTableDocument() {
 
 let csvGraphOptions = null;
 
+// Analyze distinct directed connections. Strongly connected components identify cycles
+// without enumerating every possible cycle. Iterative traversal avoids recursion limits.
+function analyzeCsvGraph(rows, from, to) {
+  const nodes = new Map();
+  const node = name => {
+    if (!nodes.has(name)) nodes.set(name, { out: new Set(), incoming: new Set(), degree: 0 });
+    return nodes.get(name);
+  };
+  let scanned = 0, skipped = 0, edges = 0, duplicates = 0;
+  for (const row of rows) {
+    if (scanned >= 20000) break;
+    scanned++;
+    const a = (row[from] || '').trim(), b = (row[to] || '').trim();
+    if (!a && !b) { skipped++; continue; }
+    const needed = Number(!!a && !nodes.has(a)) + Number(!!b && b !== a && !nodes.has(b));
+    if (nodes.size + needed > 5000) { skipped++; continue; }
+    if (a) node(a);
+    if (b) node(b);
+    if (!a || !b) { skipped++; continue; }
+    const x = node(a), y = node(b);
+    if (x.out.has(b)) { duplicates++; continue; }
+    x.out.add(b); y.incoming.add(a); x.degree++; y.degree++; edges++;
+  }
+  const seen = new Set(), order = [];
+  for (const name of nodes.keys()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const stack = [[name, nodes.get(name).out.values()]];
+    while (stack.length) {
+      const top = stack[stack.length - 1], next = top[1].next();
+      if (next.done) { order.push(top[0]); stack.pop(); }
+      else if (!seen.has(next.value)) { seen.add(next.value); stack.push([next.value, nodes.get(next.value).out.values()]); }
+    }
+  }
+  seen.clear();
+  const cycles = [];
+  for (const name of order.reverse()) {
+    if (seen.has(name)) continue;
+    const component = [], stack = [name]; seen.add(name);
+    while (stack.length) {
+      const n = stack.pop(); component.push(n);
+      for (const p of nodes.get(n).incoming) if (!seen.has(p)) { seen.add(p); stack.push(p); }
+    }
+    if (component.length > 1 || nodes.get(name).out.has(name)) cycles.push(component);
+  }
+  seen.clear();
+  const components = [];
+  for (const name of nodes.keys()) {
+    if (seen.has(name)) continue;
+    const component = [], stack = [name]; seen.add(name);
+    while (stack.length) {
+      const n = stack.pop(), v = nodes.get(n); component.push(n);
+      for (const p of [...v.out, ...v.incoming]) if (!seen.has(p)) { seen.add(p); stack.push(p); }
+    }
+    components.push(component);
+  }
+  const isolated = [...nodes.keys()].filter(n => !nodes.get(n).degree);
+  const ranked = [...nodes.keys()].sort((a,b) => nodes.get(b).degree - nodes.get(a).degree);
+  return { nodes, edges, duplicates, skipped, unscanned: rows.length - scanned, components, cycles, isolated, ranked };
+}
+
 // Draw a bounded, local graph directly from two columns. Labels are inserted as text.
 function renderCsvGraph(s) {
   const make = csvMake, options = csvGraphOptions;
@@ -1168,9 +1229,50 @@ function renderCsvGraph(s) {
     select.addEventListener('change', () => { options[field] = Number(select.value); page = 0; draw(); });
     wrap.append(select); bar.append(wrap);
   };
-  let page = 0;
+  let page = 0, selectedFinding = null, analysis = null;
   choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
   bar.append(search);
+  const analysisPanel = make('details', 'csv-analysis');
+  const summary = make('summary', '', 'Graph analysis');
+  const analysisBody = make('div', 'csv-analysis-body');
+  analysisPanel.append(summary, analysisBody);
+  function updateAnalysis() {
+    selectedFinding = null;
+    analysis = analyzeCsvGraph(s.data, options.from, options.to);
+    analysisBody.replaceChildren();
+    const a = analysis;
+    const metrics = make('div', 'csv-analysis-metrics');
+    const finding = (label, members) => {
+      const b = button(label, () => {
+        selectedFinding = members ? new Set(members) : null;
+        page = 0; draw();
+        metrics.querySelectorAll('button').forEach(el => el.classList.toggle('on', el === b));
+      });
+      metrics.append(b);
+    };
+    finding('All nodes · ' + fmt(a.nodes.size), null);
+    finding('Largest component · ' + fmt(Math.max(0, ...a.components.map(c => c.length))) + ' nodes',
+      a.components.reduce((best, c) => c.length > best.length ? c : best, []));
+    metrics.append(make('span', 'csv-info', fmt(a.components.length) + ' weak components'));
+    finding('Cycle groups · ' + fmt(a.cycles.length), a.cycles.flat());
+    finding('Isolated · ' + fmt(a.isolated.length), a.isolated);
+    finding('Highest degree', a.ranked.slice(0, 10));
+    analysisBody.append(metrics, make('p', 'csv-info', 'Components ignore edge direction. Cycle groups are strongly connected sets, including self-loops. Degree counts distinct incoming and outgoing edges.'));
+    if (a.unscanned || a.skipped) analysisBody.append(make('p', 'csv-info', fmt(a.unscanned) + ' rows beyond the 20,000 row limit · ' + fmt(a.skipped) + ' incomplete or over the 5,000 node limit.'));
+    const select = make('select', 'csv-btn');
+    const all = make('option', '', 'Choose a component or cycle group'); all.value = ''; select.append(all);
+    const findings = [...a.components.map((v,i) => ({ label: 'Component ' + (i+1) + ' · ' + plural(v.length, 'node'), members: v })),
+      ...a.cycles.map((v,i) => ({ label: 'Cycle group ' + (i+1) + ' · ' + plural(v.length, 'node'), members: v }))];
+    findings.slice(0, 500).forEach((f,i) => { const o = make('option', '', f.label); o.value = i; select.append(o); });
+    select.setAttribute('aria-label', 'Select an individual graph finding');
+    select.addEventListener('change', () => {
+      selectedFinding = select.value === '' ? null : new Set(findings[Number(select.value)].members);
+      page = 0; draw();
+    });
+    analysisBody.append(select);
+    if (findings.length > 500) analysisBody.append(make('p', 'csv-info', 'Showing the first 500 groups in the selector.'));
+    analysisBody.append(make('p', 'csv-info', 'Distinct edges · ' + fmt(a.edges) + ' · Duplicate endpoint pairs · ' + fmt(a.duplicates)));
+  }
   const pager = make('div', 'csv-bar'), pageInfo = make('span', 'csv-info');
   const previous = button('← Previous', () => { page--; draw(); });
   const next = button('Next →', () => { page++; draw(); });
@@ -1182,6 +1284,7 @@ function renderCsvGraph(s) {
       const from = (row[options.from] || '').trim(), to = (row[options.to] || '').trim();
       const label = options.label < 0 ? '' : (row[options.label] || '').trim();
       if (!from || !to) { empty++; continue; }
+      if (selectedFinding && !selectedFinding.has(from) && !selectedFinding.has(to)) continue;
       if (query && ![from, to, label].some(v => v.toLocaleLowerCase().includes(query))) continue;
       if (!groups.has(from)) groups.set(from, new Map());
       const targets = groups.get(from), key = JSON.stringify([to, label]);
@@ -1197,12 +1300,14 @@ function renderCsvGraph(s) {
     for (const [from, targets] of sources.slice(page * size, (page + 1) * size)) {
       const row = make('div', 'csv-connection-row');
       const source = make('div', 'csv-connection-node', from); source.title = from;
+      if (selectedFinding?.has(from)) source.classList.add('csv-finding-node');
       const destinations = make('div', 'csv-connection-targets');
       const entries = [...targets.values()];
       const addTarget = entry => {
         const edge = make('div', 'csv-connection-edge');
         const arrow = make('span', 'csv-connection-arrow', entry.label ? '→ ' + entry.label + ' →' : '→');
         const target = make('div', 'csv-connection-node', entry.to + (entry.count > 1 ? ' × ' + entry.count : ''));
+        if (selectedFinding?.has(entry.to)) target.classList.add('csv-finding-node');
         target.title = entry.to; edge.append(arrow, target); destinations.append(edge);
       };
       entries.slice(0, 50).forEach(addTarget);
@@ -1217,7 +1322,9 @@ function renderCsvGraph(s) {
     if (!sources.length) list.append(make('p', 'csv-info', 'No matching connections.'));
   }
   search.addEventListener('input', () => { page = 0; draw(); });
-  view.append(bar, info, pager, list); (s.host || output).replaceChildren(view); draw();
+  const refreshAnalysis = () => { updateAnalysis(); draw(); };
+  bar.querySelectorAll('select').forEach(select => select.addEventListener('change', refreshAnalysis));
+  view.append(bar, analysisPanel, info, pager, list); (s.host || output).replaceChildren(view); refreshAnalysis();
 }
 
 function renderCsvNetwork(s) {

@@ -1,0 +1,8 @@
+From,To,Relationship
+A,B,forward
+B,C,forward
+C,A,return
+A,B,duplicate
+D,E,forward
+F,F,self
+G,,isolated
