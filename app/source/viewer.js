@@ -466,13 +466,13 @@ async function readBinaryDoc(path) {
                                  : res.status === 413 ? `File is too large to show: ${path}` : `File not found: ${path}`);
     buf = await res.arrayBuffer();
     return { path, stamp: res.headers.get('ETag'), text: '', bytes: new Uint8Array(buf),
-             info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
+             info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : /\.eml$/i.test(path) ? 'Email message' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
   }
   const entry = fileMap.get(key(path));
   if (!entry) throw new Error(`File not found: ${path}`);
   buf = await entry.file.arrayBuffer();
   return { path: entry.path, text: '', bytes: new Uint8Array(buf),
-           info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
+           info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : /\.eml$/i.test(path) ? 'Email message' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
 }
 
 async function readDoc(path) {
@@ -608,7 +608,7 @@ async function openDoc(path, anchor, { fromHistory = false, scroll = null } = {}
   if (sourceDraft) { srcEditor.value = currentSource; srcEditMode = false; updateSrcEditorUi(); }
   const from = currentPath ? { path: currentPath, scroll: content.scrollTop } : null;
   let entry;
-  try { entry = MEDIA_FILE.test(path) && !MD_RE.test(path) ? mediaEntry(path) : /\.(xlsx|pdf)$/i.test(path) ? await readBinaryDoc(path) : await readDoc(path); }
+  try { entry = MEDIA_FILE.test(path) && !MD_RE.test(path) ? mediaEntry(path) : /\.(xlsx|pdf|eml)$/i.test(path) ? await readBinaryDoc(path) : await readDoc(path); }
   catch (e) { alert(e.message); return false; }
   if (!fromHistory && from && key(from.path) !== key(entry.path)) { navBack.push(from); navFwd.length = 0; }
   currentPath = entry.path;
@@ -774,7 +774,7 @@ setInterval(async () => {
       }
       return;
     }
-    const entry = /\.(xlsx|pdf)$/i.test(currentPath) ? await readBinaryDoc(currentPath) : await readDoc(currentPath);
+    const entry = /\.(xlsx|pdf|eml)$/i.test(currentPath) ? await readBinaryDoc(currentPath) : await readDoc(currentPath);
     fileStamp = entry.stamp || stamp;
     currentSource = entry.text;
     currentInfo = entry.info;
@@ -2719,7 +2719,8 @@ const FILE_TYPES = [
   { id: 'html',   icon: '🌐', label: 'HTML',            exts: ['html', 'htm'] },
   { id: 'tex',    icon: 'TeX', label: 'TeX',            exts: ['tex', 'latex'] },
   { id: 'graph',  icon: '◇',   label: 'Mermaid graphs', exts: ['mmd', 'mermaid'] },
-  { id: 'pdf',    icon: '▤',   label: 'PDF',            exts: ['pdf'] }
+  { id: 'pdf',    icon: '▤',   label: 'PDF',            exts: ['pdf'] },
+  { id: 'eml',    icon: '✉',   label: 'Email',          exts: ['eml'] }
 ];
 const TYPE_BY_EXT = new Map(FILE_TYPES.flatMap(t => t.exts.map(e => [e, t])));
 const extOf = p => { const m = /\.([^./\\]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : ''; };
@@ -2869,6 +2870,198 @@ function renderGraphDocument() {
   });
 }
 
+// MIME inspection only. Never create URLs, open attachments, or insert message HTML into the DOM.
+function parseEmail(bytes) {
+  let raw = '';
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  const split = s => {
+    const m = /\r?\n\r?\n/.exec(s);
+    const head = (m ? s.slice(0, m.index) : s).replace(/\r?\n[ \t]+/g, ' ');
+    const headers = new Map();
+    for (const line of head.split(/\r?\n/)) {
+      const i = line.indexOf(':'); if (i < 1) continue;
+      const k = line.slice(0, i).toLowerCase(), v = line.slice(i + 1).trim();
+      headers.set(k, [...(headers.get(k) || []), v]);
+    }
+    return { headers, body: m ? s.slice(m.index + m[0].length) : '' };
+  };
+  const decode = (s, encoding, charset) => {
+    try {
+      let data;
+      if (/^base64$/i.test(encoding)) data = Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
+      else if (/^quoted-printable$/i.test(encoding)) {
+        const q = s.replace(/=\r?\n/g, '').replace(/=([a-f\d]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+        data = Uint8Array.from(q, c => c.charCodeAt(0) & 255);
+      } else data = Uint8Array.from(s, c => c.charCodeAt(0) & 255);
+      try { return new TextDecoder(charset || 'utf-8').decode(data); }
+      catch { return new TextDecoder('utf-8').decode(data); }
+    } catch { return '[Invalid transfer encoding]'; }
+  };
+  const words = s => s.replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, (_, cs, enc, value) =>
+    decode(enc.toLowerCase() === 'q' ? value.replace(/_/g, ' ') : value, enc.toLowerCase() === 'q' ? 'quoted-printable' : 'base64', cs));
+  const root = split(raw), parts = [], attachments = [];
+  let count = 0;
+  function visit(part, depth) {
+    if (++count > 500 || depth > 12) return;
+    const h = k => part.headers.get(k)?.[0] || '';
+    const ct = h('content-type'), disp = h('content-disposition');
+    const param = (v, k) => {
+      const m = new RegExp('(?:^|;)\\s*' + k + '\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))', 'i').exec(v);
+      return m ? words(m[1] ?? m[2]) : '';
+    };
+    const type = (ct.split(';')[0] || 'text/plain').trim().toLowerCase();
+    const name = param(disp, 'filename') || param(ct, 'name');
+    if (name || /^attachment\b/i.test(disp)) { attachments.push({ name: name || '(unnamed)', type }); return; }
+    if (type.startsWith('multipart/')) {
+      const boundary = param(ct, 'boundary'); if (!boundary || boundary.length > 200) return;
+      const lines = part.body.split(/\r?\n/); let section = null;
+      for (const line of lines) {
+        if (line === '--' + boundary || line === '--' + boundary + '--') {
+          if (section) visit(split(section.join('\n')), depth + 1);
+          section = line === '--' + boundary + '--' ? null : [];
+          if (line === '--' + boundary + '--') break;
+        } else if (section) section.push(line);
+      }
+    } else if (type === 'text/plain' || type === 'text/html') {
+      parts.push({ type, text: decode(part.body, h('content-transfer-encoding'), param(ct, 'charset')) });
+    } else attachments.push({ name: '(inline part)', type });
+  }
+  visit(root, 0);
+  return { headers: root.headers, words, parts, attachments, limited: count > 500 };
+}
+const emailTagKey = 'readsafe-email-tags-v1';
+function readEmailTags() {
+  try {
+    const data = JSON.parse(localStorage.getItem(emailTagKey) || '[]');
+    return new Map(Array.isArray(data) ? data.filter(x => Array.isArray(x) && x.length === 2 &&
+      typeof x[0] === 'string' && ['Spam', 'Phishing', 'Legitimate', 'Needs review'].includes(x[1])).slice(-1000) : []);
+  } catch { return new Map(); }
+}
+function saveEmailTag(path, value) {
+  const tags = readEmailTags();
+  tags.delete(path);
+  if (value !== 'Unreviewed') tags.set(path, value);
+  while (tags.size > 1000) tags.delete(tags.keys().next().value);
+  localStorage.setItem(emailTagKey, JSON.stringify([...tags]));
+}
+function emailFindings(mail, text, links, labels) {
+  const findings = [];
+  const add = (level, title, detail) => { if (findings.length < 100) findings.push({ level, title, detail }); };
+  const header = k => mail.words((mail.headers.get(k) || [])[0] || '');
+  const domain = s => (/@([a-z0-9.-]+\.[a-z]{2,})/i.exec(s)?.[1] || '').toLowerCase();
+  const from = domain(header('from')), reply = domain(header('reply-to')), ret = domain(header('return-path'));
+  if (!from) add('caution', 'Missing or unusual From address', 'The sender address could not be identified.');
+  if (from && reply && from !== reply) add('caution', 'Reply-To differs from From', from + ' → ' + reply);
+  if (from && ret && from !== ret) add('note', 'Return-Path differs from From', from + ' → ' + ret + ' · common with mailing services.');
+  const auth = (mail.headers.get('authentication-results') || []).join(' ');
+  if (!auth) add('note', 'No authentication results', 'No recorded SPF, DKIM or DMARC result was found.');
+  for (const m of auth.matchAll(/\b(spf|dkim|dmarc)\s*=\s*(fail|softfail|temperror|permerror)\b/gi))
+    add('caution', m[1].toUpperCase() + ' reported ' + m[2], 'Recorded header result; not independently verified.');
+  for (const link of links) {
+    let u; try { u = new URL(link); } catch { continue; }
+    if (!['http:', 'https:'].includes(u.protocol)) { add('caution', 'Non-web link scheme', link.slice(0, 200)); continue; }
+    if (u.protocol === 'http:') add('caution', 'Unencrypted HTTP link', u.hostname);
+    if (u.username || u.password || /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname))
+      add('caution', 'Unusual link address', link.slice(0, 200));
+    if (u.hostname.includes('xn--')) add('caution', 'Internationalized domain', u.hostname + ' · inspect for look-alike letters.');
+    const label = labels.get(link) || '';
+    const visible = /https?:\/\/[^\s<>]+/i.exec(label);
+    if (visible) {
+      try { if (new URL(visible[0]).hostname !== u.hostname) add('caution', 'Link text points to a different host', label + ' → ' + u.hostname); } catch {}
+    }
+    if (from && u.hostname !== from && !u.hostname.endsWith('.' + from))
+      add('note', 'Link goes to a different domain', u.hostname + ' · sender domain: ' + from);
+  }
+  for (const a of mail.attachments) {
+    if (/\.(exe|com|scr|bat|cmd|ps1|js|jse|vbs|vbe|hta|lnk|msi|iso|docm|xlsm|zip|rar|7z)(?:\.|$)/i.test(a.name))
+      add('caution', 'Potentially risky attachment type', a.name + ' · contents not opened.');
+    if (/\.[a-z0-9]{2,5}\.(exe|scr|cmd|js|vbs|lnk)$/i.test(a.name))
+      add('caution', 'Double file extension', a.name);
+  }
+  if (/\b(free spins|casino|jackpot|welcome bonus|betting)\b/i.test(header('subject') + ' ' + text))
+    add('note', 'Promotional gambling language', 'May indicate unsolicited advertising.');
+  if (mail.limited) add('note', 'Incomplete MIME inspection', 'Part or nesting limit reached.');
+  return findings;
+}
+function renderEmailDocument() {
+  const view = csvMake('div', 'csv-view');
+  try {
+    if (!currentBinary || currentBinary.length > 10 * 1024 * 1024) throw new Error('Email exceeds the 10 MB display limit.');
+    const mail = parseEmail(currentBinary);
+    const headers = csvMake('section', 'csv-profile-card');
+    headers.append(csvMake('strong', '', 'Sender and message headers'),
+      csvMake('p', 'csv-info', 'These are the original message headers. From can be forged; authentication results are shown as recorded, not independently verified.'));
+    for (const key of ['from', 'sender', 'reply-to', 'to', 'cc', 'date', 'subject', 'return-path', 'authentication-results', 'received']) {
+      for (const value of mail.headers.get(key) || []) {
+        const row = csvMake('div', 'csv-profile-card');
+        row.append(csvMake('strong', '', key), csvMake('span', '', mail.words(value))); headers.append(row);
+      }
+    }
+    const links = new Set(), linkLabels = new Map(), body = csvMake('section', 'csv-profile-card');
+    body.append(csvMake('strong', '', 'Message body'));
+    const plain = mail.parts.find(p => p.type === 'text/plain');
+    const html = mail.parts.find(p => p.type === 'text/html');
+    let htmlText = '';
+    if (html) {
+      // Parse into a template, which is inert and never attached to the document.
+      const template = document.createElement('template'); template.innerHTML = html.text;
+      template.content.querySelectorAll('a[href],img[src],area[href]').forEach(el => {
+        const v = el.getAttribute('href') || el.getAttribute('src');
+        if (v && links.size < 500) {
+          const dest = v.slice(0, 2048); links.add(dest);
+          if (el.tagName === 'A') linkLabels.set(dest, (el.textContent || '').trim().slice(0, 200));
+        }
+      });
+      template.content.querySelectorAll('script,style,template,noscript').forEach(el => el.remove());
+      htmlText = template.content.textContent || '';
+    }
+    const text = plain?.text || htmlText;
+    for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) if (links.size < 500) links.add(m[0].slice(0, 2048));
+    body.append(csvMake('pre', 'email-body-text', text || '(No readable text body)'));
+    const linkList = csvMake('section', 'csv-profile-card');
+    linkList.append(csvMake('strong', '', 'Links and resource addresses · ' + links.size));
+    for (const link of [...links].slice(0, 500)) {
+      const row = csvMake('div', 'csv-profile-card');
+      if (linkLabels.get(link)) row.append(csvMake('span', '', 'Displayed text · ' + linkLabels.get(link)));
+      row.append(csvMake('code', '', 'Destination · ' + link)); linkList.append(row);
+    }
+    if (!links.size) linkList.append(csvMake('p', 'csv-info', 'No links found.'));
+    const files = csvMake('section', 'csv-profile-card');
+    files.append(csvMake('strong', '', 'Attachments and inline parts · ' + mail.attachments.length));
+    for (const a of mail.attachments) files.append(csvMake('span', '', a.name + ' · ' + a.type));
+    files.append(csvMake('p', 'csv-info', 'Attachment contents are not opened or saved.'));
+    const findings = emailFindings(mail, text, links, linkLabels);
+    const security = csvMake('section', 'csv-profile-card');
+    security.append(csvMake('strong', '', 'Email security findings · ' + findings.length),
+      csvMake('p', 'csv-info', 'Heuristic indicators only. Headers may be forged and legitimate mail can trigger findings.'));
+    for (const f of findings) {
+      const row = csvMake('div', 'csv-profile-card');
+      row.append(csvMake('strong', f.level === 'caution' ? 'origin-warn' : '', f.level.toUpperCase() + ' · ' + f.title),
+        csvMake('span', '', f.detail)); security.append(row);
+    }
+    if (!findings.length) security.append(csvMake('span', '', 'No configured indicators found.'));
+    const tag = csvMake('select', 'csv-btn'); tag.setAttribute('aria-label', 'Manual email tag');
+    for (const label of ['Unreviewed', 'Spam', 'Phishing', 'Legitimate', 'Needs review']) {
+      const o = csvMake('option', '', label); o.value = label; tag.append(o);
+    }
+    const tagPath = currentPath;
+    tag.value = readEmailTags().get(tagPath) || 'Unreviewed';
+
+    const tagLabel = csvMake('label', '', 'Manual tag · '); tagLabel.append(tag);
+    const tagStatus = csvMake('span', 'csv-info', '');
+    tag.addEventListener('change', () => {
+      try { saveEmailTag(tagPath, tag.value); tagStatus.textContent = ' Saved on this device.'; }
+      catch { tagStatus.textContent = ' Could not save this tag.'; }
+    });
+    security.append(tagLabel, tagStatus);
+    view.append(security, headers, body, linkList, files);
+    if (mail.limited) view.append(csvMake('p', 'csv-info', 'MIME part limit reached.'));
+    specialStats = () => statsLine([['Email', mail.attachments.length + ' attachments or inline parts'],
+      ['Display', 'Headers and body as text. Links and attachments are inactive.']]);
+    specialStats();
+  } catch (e) { view.append(csvMake('p', 'csv-info', 'Could not read email: ' + e.message)); }
+  output.replaceChildren(view);
+}
 let pdfSession = null;
 let pdfLibrary = null;
 async function renderPdfDocument() {
@@ -2975,6 +3168,7 @@ function renderSpecialDocument() {
   else if (t.id === 'xml') { renderXmlDocument(); specialStats = updateXmlStats; }
   else if (t.id === 'xlsx') renderXlsxDocument();
   else if (t.id === 'pdf') renderPdfDocument();
+  else if (t.id === 'eml') renderEmailDocument();
   else if (t.id === 'graph') renderGraphDocument();
   else if (t.id === 'ipynb') renderNotebookDocument();
   else renderCodeDocument(t);
@@ -5707,7 +5901,7 @@ function highlightFolderMatchesInOpenDocument(query) {
 // Stream app files and reject oversized inputs before buffering them. The file path still goes through
 // the app's scoped /fs/ endpoint, which applies the same folder boundary and Defender checks as Open.
 async function readFolderSearchText(path, maxBytes = 2 * 1024 * 1024) {
-  if (/\.(pdf|xlsx)$/i.test(path)) return null;
+  if (/\.(pdf|xlsx|eml)$/i.test(path)) return null;
   if (source !== 'app') {
     try {
       const entry = fileMap.get(key(path));
@@ -5763,7 +5957,7 @@ async function searchFolderFiles() {
   } catch { findInput.classList.add('invalid'); findCount.textContent = 'Invalid search'; findCount.className = 'none'; return; }
   findInput.classList.remove('invalid');
   folderSearchQueryKey = queryKey;
-  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
+  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf', 'eml'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
   const found = [];
   folderFindResults.setAttribute('aria-busy', 'true');
   let skipped = 0, totalMatches = 0, countTruncated = false;
@@ -6481,7 +6675,7 @@ async function securityJump(path, line) {
 }
 securityScan.addEventListener('click', async () => {
   const run = ++securityRun;
-  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   let scanned = 0, skipped = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
   const findings = [];
   securityResults.replaceChildren(); securityScan.disabled = true; securityCancel.disabled = false;
@@ -6599,7 +6793,7 @@ crossScan.addEventListener('click', async () => {
   let pattern;
   try { pattern = crossPattern(query, document.getElementById('crossRefWord').checked, document.getElementById('crossRefCase').checked); }
   catch { crossStatus.textContent = 'Invalid search.'; return; }
-  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   crossResults.replaceChildren(); crossScan.disabled = true; crossCancel.disabled = false;
   let skipped = 0, matches = 0, files = 0, shown = 0;
   const maxShown = 2000;
@@ -8480,13 +8674,13 @@ async function cmpLoadPath(side, path) {
 function openCompare() {
   if (!currentPath) return;
   cmpLoadTokens.left++; cmpLoadTokens.right++;
-  const initialLeft = ['xlsx', 'pdf'].includes(typeOf(currentPath)?.id) ? '' : currentPath;
-  const accept = FILE_TYPES.filter(t => !['xlsx', 'pdf'].includes(t.id)).flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
+  const initialLeft = ['xlsx', 'pdf', 'eml'].includes(typeOf(currentPath)?.id) ? '' : currentPath;
+  const accept = FILE_TYPES.filter(t => !['xlsx', 'pdf', 'eml'].includes(t.id)).flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
   cmpFile.accept = accept; cmpFileLeft.accept = accept;
   for (const select of [cmpLeft, cmpOther]) {
     select.replaceChildren(new Option('Choose a file from this folder…', ''));
     for (const path of mdPaths) {
-      if (!typeOf(path) || ['xlsx', 'pdf'].includes(typeOf(path).id)) continue;
+      if (!typeOf(path) || ['xlsx', 'pdf', 'eml'].includes(typeOf(path).id)) continue;
       const label = listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path;
       select.append(new Option(label, path));
     }
@@ -8562,7 +8756,7 @@ async function splitLoad(side) {
 document.getElementById('splitReadBtn').addEventListener('click', () => {
   for (const select of splitSelects) {
     select.replaceChildren(new Option('Choose a document…', ''));
-    for (const path of mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id)))
+    for (const path of mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id)))
       select.append(new Option(listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path, path));
   }
   splitSelects[0].value = currentPath && [...splitSelects[0].options].some(o => o.value === currentPath) ? currentPath : '';
