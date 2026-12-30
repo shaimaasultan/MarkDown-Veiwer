@@ -663,6 +663,11 @@
     .csv-connection-targets { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
     .csv-connection-edge { display: flex; align-items: center; gap: .45rem; min-width: 0; }
     .csv-connection-arrow { color: var(--muted); overflow-wrap: anywhere; }
+    #dependencyMapDlg { width: min(900px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
+    #dependencyResults { margin-top: 1rem; }
+    #dependencyResults .csv-connection-node { white-space: normal; text-align: start; }
+    #dependencyResults .dependency-missing { border-color: var(--bad); color: var(--bad); background: var(--bg); }
     @media (max-width: 600px) { .csv-connection-row { grid-template-columns: 1fr; } }
     @media (max-width: 650px) { .csv-network { flex-direction: column; height: auto; } .csv-network-canvas { flex: none; height: 45vh; } .csv-network-detail { width: auto; max-height: 12rem; border-inline-start: 0; border-top: 1px solid var(--border); } }
     .code-body { display: flex; align-items: flex-start; border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; overflow-y: hidden; }
@@ -1015,6 +1020,7 @@
     <div class="toolbar-group toolbar-document" role="group" aria-label="Document tools">
       <div class="menu-wrap">
         <button id="compareMenuBtn" class="btn secondary" aria-haspopup="menu" aria-expanded="false">⇄ Compare ▾</button>
+        <button id="dependencyMapBtn" class="btn secondary" type="button">◇ Folder map</button>
         <div id="compareMenu" class="menu" role="menu" hidden>
           <div class="menu-label">Compare versions</div>
           <button id="cmpBtn" type="button" role="menuitem" disabled title="Compare two supported text files side by side">📄 Compare files<span>Review differences and file characteristics side by side</span></button>
@@ -1165,6 +1171,16 @@
   </dialog>
 
   <input type="file" id="folderCompareLeftPicker" webkitdirectory directory multiple>
+  <dialog id="dependencyMapDlg" aria-labelledby="dependencyMapTitle">
+    <h2 id="dependencyMapTitle">Folder dependency map</h2>
+    <p id="dependencyMapStatus" role="status"></p>
+    <div class="csv-bar">
+      <button id="dependencyScan" class="csv-btn" type="button">Scan folder</button>
+      <button id="dependencyCancel" class="csv-btn" type="button" disabled>Cancel scan</button>
+      <button id="dependencyClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <div id="dependencyResults"></div>
+  </dialog>
   <input type="file" id="folderCompareRightPicker" webkitdirectory directory multiple>
   <dialog id="folderCompareDlg" aria-labelledby="folderCompareTitle">
     <div class="fcd-head">

@@ -6061,6 +6061,122 @@ document.addEventListener('keydown', ev => {
 wireDropdown(document.getElementById('openMenuBtn'), document.getElementById('openMenu'), {
   onSelect: item => (item.dataset.open === 'folder' ? picker : filePicker).click()
 });
+// Resolve references lexically against the selected root. Only paths in the
+// selected file list are read, and external addresses are ignored.
+function dependencyTarget(path, href, root) {
+  if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href)) return null;
+  let p = href.split(/[?#]/)[0];
+  try { p = decodeURIComponent(p); } catch { return null; }
+  p = p.replace(/\\/g, '/');
+  if (!p || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(p)) return null;
+  const base = key(root).split('/').filter(Boolean);
+  const parts = p.startsWith('/') ? [...base] : dirOf(norm(path)).split('/').filter(Boolean);
+  if (parts.length < base.length || base.some((v,i) => v !== parts[i]?.toLowerCase())) return null;
+  for (const segment of p.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') { if (parts.length <= base.length) return null; parts.pop(); }
+    else parts.push(segment);
+  }
+  return parts.join('/');
+}
+
+const dependencyDlg = document.getElementById('dependencyMapDlg');
+let dependencyCancelled = false;
+document.getElementById('dependencyMapBtn').addEventListener('click', () => {
+  dependencyDlg.showModal();
+  document.getElementById('dependencyMapStatus').textContent = 'Scan Markdown files in the current folder.';
+});
+document.getElementById('dependencyClose').addEventListener('click', () => { dependencyCancelled = true; dependencyDlg.close(); });
+dependencyDlg.addEventListener('cancel', () => { dependencyCancelled = true; });
+document.getElementById('dependencyCancel').addEventListener('click', () => { dependencyCancelled = true; });
+document.getElementById('dependencyScan').addEventListener('click', async () => {
+  const status = document.getElementById('dependencyMapStatus'), result = document.getElementById('dependencyResults');
+  const scan = document.getElementById('dependencyScan'), cancel = document.getElementById('dependencyCancel');
+  const paths = mdPaths.filter(p => MD_RE.test(p)), known = new Map(mdPaths.map(p => [key(p), p]));
+  if (source === 'local') for (const entry of fileMap.values()) known.set(key(entry.path), entry.path);
+  const root = source === 'app' ? repoRoot : (paths.length ? rootOf(paths[0]) : '');
+  dependencyCancelled = false; scan.disabled = true; cancel.disabled = false; result.replaceChildren();
+  const edges = []; let scanned = 0, skipped = 0, limited = 0;
+  try {
+    for (const path of paths) {
+      if (dependencyCancelled) break;
+      if (scanned + skipped >= 2000 || edges.length >= 10000) { limited = paths.length - scanned - skipped; break; }
+      const text = await readFolderSearchText(path, 1024 * 1024);
+      if (text === null) { skipped++; continue; }
+      scanned++;
+      // Marked tokenization keeps fenced code and comments out of link extraction.
+      const tokens = md.lexer(text);
+      const collect = items => {
+        for (const t of items || []) {
+          if (edges.length >= 10000) return;
+          if ((t.type === 'link' || t.type === 'image') && t.href) {
+            const target = dependencyTarget(path, t.href, root);
+            if (target && (known.has(key(target)) || DOC_RE.test(target))) edges.push({ from: path, to: known.get(key(target)) || target, missing: !known.has(key(target)) });
+          }
+          if (t.type !== 'code' && t.type !== 'codespan' && t.type !== 'html') {
+            if (t.tokens) collect(t.tokens);
+            if (t.items) collect(t.items);
+            if (t.header) t.header.forEach(c => collect(c.tokens));
+            if (t.rows) t.rows.forEach(row => row.forEach(c => collect(c.tokens)));
+          }
+        }
+      };
+      collect(tokens);
+      status.textContent = 'Scanning ' + fmt(scanned + skipped) + ' of ' + fmt(paths.length) + ' files…';
+    }
+    status.textContent = (dependencyCancelled ? 'Scan cancelled. ' : 'Scan complete. ') + fmt(scanned) + ' files scanned · ' +
+      fmt(skipped) + ' unreadable or oversized · ' + fmt(limited) + ' not scanned · ' + fmt(edges.length) + ' references';
+    const modes = csvMake('div', 'csv-bar'), list = csvMake('div', 'csv-connections');
+    const fileButton = path => {
+      const button = csvMake('button', 'csv-btn', path);
+      button.type = 'button';
+      button.addEventListener('click', () => { dependencyDlg.close(); openDoc(path); });
+      return button;
+    };
+    const targetNode = e => {
+      if (e.missing) return csvMake('span', 'csv-connection-node dependency-missing', e.to + ' (missing)');
+      if (!mdPaths.includes(e.to)) return csvMake('span', 'csv-connection-node', e.to);
+      return fileButton(e.to);
+    };
+    const render = mode => {
+      list.replaceChildren();
+      if (mode === 'Connections') {
+        const groups = new Map();
+        for (const e of edges) { if (!groups.has(e.from)) groups.set(e.from, []); groups.get(e.from).push(e); }
+        for (const [from, targets] of [...groups].slice(0, 200)) {
+          const row = csvMake('div', 'csv-connection-row'), dest = csvMake('div', 'csv-connection-targets');
+          row.append(fileButton(from), dest);
+          for (const e of targets.slice(0, 50)) {
+            const edge = csvMake('div', 'csv-connection-edge');
+            edge.append(csvMake('span', 'csv-connection-arrow', '→'), targetNode(e)); dest.append(edge);
+          }
+          list.append(row);
+        }
+        if (groups.size > 200 || [...groups.values()].some(v => v.length > 50)) list.append(csvMake('p', 'csv-info', 'Graph display limited to 200 sources and 50 targets per source. Use List for more.'));
+      } else {
+        let offset = 0;
+        const more = csvMake('button', 'csv-btn', 'Show more'); more.type = 'button';
+        const append = () => {
+          more.remove();
+          const entries = mode === 'Missing' ? edges.filter(e => e.missing) : edges;
+          for (const e of entries.slice(offset, offset + 200)) {
+            const row = csvMake('div', 'csv-profile-card');
+            row.append(fileButton(e.from), csvMake('span', 'csv-connection-arrow', '→'), targetNode(e)); list.append(row);
+          }
+          offset += 200; if (offset < entries.length) list.append(more);
+          if (!entries.length) list.append(csvMake('p', 'csv-info', 'No references in this view.'));
+        };
+        more.addEventListener('click', append); append();
+      }
+    };
+    for (const label of ['Connections', 'List', 'Missing']) {
+      const b = csvMake('button', 'csv-btn', label); b.type = 'button'; b.addEventListener('click', () => render(label)); modes.append(b);
+    }
+    result.append(modes, list); render('Connections');
+  } catch (e) { status.textContent = 'Scan stopped. ' + e.message; }
+  finally { scan.disabled = false; cancel.disabled = true; }
+});
+
 wireDropdown(document.getElementById('compareMenuBtn'), document.getElementById('compareMenu'), {
   onSelect: item => item.id === 'cmpBtn' ? openCompare() : openFolderCompare()
 });
