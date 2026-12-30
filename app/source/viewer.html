@@ -665,6 +665,9 @@
     .csv-connection-arrow { color: var(--muted); overflow-wrap: anywhere; }
     #dependencyMapDlg { width: min(900px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
+    #crossRefDlg, #recentDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #crossRefDlg::backdrop, #recentDlg::backdrop { background: rgba(0,0,0,.45); }
+    #crossRefQuery { flex: 1; min-width: 10rem; }
     #dependencyResults { margin-top: 1rem; }
     #dependencyResults .csv-connection-node { white-space: normal; text-align: start; }
     #dependencyResults .dependency-missing { border-color: var(--bad); color: var(--bad); background: var(--bg); }
@@ -1022,6 +1025,7 @@
       <div class="menu-wrap">
         <button id="compareMenuBtn" class="btn secondary" aria-haspopup="menu" aria-expanded="false">⇄ Compare ▾</button>
         <button id="dependencyMapBtn" class="btn secondary" type="button">◇ Folder map</button>
+        <button id="crossRefBtn" class="btn secondary" type="button">⌕ Cross-file references</button>
         <div id="compareMenu" class="menu" role="menu" hidden>
           <div class="menu-label">Compare versions</div>
           <button id="cmpBtn" type="button" role="menuitem" disabled title="Compare two supported text files side by side">📄 Compare files<span>Review differences and file characteristics side by side</span></button>
@@ -1172,6 +1176,26 @@
   </dialog>
 
   <input type="file" id="folderCompareLeftPicker" webkitdirectory directory multiple>
+  <dialog id="crossRefDlg" aria-labelledby="crossRefTitle">
+    <h2 id="crossRefTitle">Cross-file references</h2>
+    <p>Find literal identifiers in supported files in the current folder. Files over 2 MB or unavailable files are skipped.</p>
+    <div class="csv-bar">
+      <input id="crossRefQuery" type="text" maxlength="1000" placeholder="Identifier or text" aria-label="Identifier or text">
+      <label><input id="crossRefWord" type="checkbox" checked> Whole word</label>
+      <label><input id="crossRefCase" type="checkbox" checked> Match case</label>
+      <button id="crossRefScan" class="csv-btn" type="button">Search</button>
+      <button id="crossRefCancel" class="csv-btn" type="button" disabled>Cancel</button>
+      <button id="crossRefClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <p id="crossRefStatus" role="status"></p>
+    <div id="crossRefResults" class="csv-connections"></div>
+  </dialog>
+  <dialog id="crossLineDlg" aria-labelledby="crossLineTitle">
+    <h2 id="crossLineTitle">Source line</h2>
+    <p id="crossLinePath"></p>
+    <pre id="crossLineText" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    <button id="crossLineClose" class="csv-btn" type="button">Close</button>
+  </dialog>
   <dialog id="recentDlg" aria-labelledby="recentTitle">
     <h2 id="recentTitle">Recent history</h2>
     <p>Stored locally on this computer. Reopening a folder opens its last viewed document.</p>

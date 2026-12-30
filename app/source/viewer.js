@@ -6109,6 +6109,98 @@ document.getElementById('recentClose').addEventListener('click', () => recentDlg
 document.getElementById('recentClear').addEventListener('click', () => showRecent('clear'));
 for (const control of [recentEnabled, recentLimit]) control.addEventListener('change', () =>
   showRecent('settings', { enabled: recentEnabled.checked ? 'on' : 'off', limit: recentLimit.value }));
+// Identifier search uses the same bounded, scoped reader as folder Find.
+const crossDlg = document.getElementById('crossRefDlg');
+const crossQuery = document.getElementById('crossRefQuery');
+const crossStatus = document.getElementById('crossRefStatus');
+const crossResults = document.getElementById('crossRefResults');
+const crossScan = document.getElementById('crossRefScan');
+const crossCancel = document.getElementById('crossRefCancel');
+let crossRun = 0;
+document.getElementById('crossRefBtn').addEventListener('click', () => {
+  crossDlg.showModal(); crossQuery.focus();
+});
+document.getElementById('crossRefClose').addEventListener('click', () => crossDlg.close());
+crossDlg.addEventListener('close', () => { crossRun++; crossScan.disabled = false; crossCancel.disabled = true; });
+crossCancel.addEventListener('click', () => { crossRun++; crossScan.disabled = false; crossCancel.disabled = true; crossStatus.textContent = 'Search cancelled.'; });
+crossQuery.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!crossScan.disabled) crossScan.click(); } });
+function crossPattern(query, whole, matchCase) {
+  const literal = [...query].map(c => '\\^.*+?()[]{}|'.includes(c) || c.charCodeAt(0) === 36 ? '\\' + c : c).join('');
+  return new RegExp(whole ? '(?<![\\p{L}\\p{N}_])(?:' + literal + ')(?![\\p{L}\\p{N}_])' : literal,
+    'gu' + (matchCase ? '' : 'i'));
+}
+async function crossJump(path, line) {
+  crossDlg.close();
+  if (!await openDoc(path)) return;
+  if (MD_RE.test(path)) { showSourceLine(line); return; }
+  const showLine = () => {
+    const dlg = document.getElementById('crossLineDlg');
+    document.getElementById('crossLinePath').textContent = path + ' · line ' + fmt(line);
+    document.getElementById('crossLineText').textContent = currentSource.split(/\r\n|\r|\n/)[line - 1] || '';
+    dlg.showModal();
+  };
+  const code = output.querySelector('.code-text code');
+  if (!code || code.textContent.replace(/\r\n|\r/g, '\n') !== currentSource.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n')) { showLine(); return; }
+  const text = code.textContent;
+  const breaks = [...text.matchAll(/\r\n|\r|\n/g)];
+  const start = line <= 1 ? 0 : (breaks[line - 2]?.index ?? text.length) + (breaks[line - 2]?.[0].length ?? 0);
+  const end = breaks[line - 1]?.index ?? text.length;
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let node, offset = 0, started = false;
+  while ((node = walker.nextNode())) {
+    const next = offset + node.length;
+    if (!started && start <= next) { range.setStart(node, Math.max(0, start - offset)); started = true; }
+    if (started && end <= next) {
+      range.setEnd(node, Math.max(0, end - offset));
+      if (canHighlight) CSS.highlights.set('find-current', new Highlight(range));
+      scrollToRange(range); return;
+    }
+    offset = next;
+  }
+  showLine();
+}
+document.getElementById('crossLineClose').addEventListener('click', () => document.getElementById('crossLineDlg').close());
+crossScan.addEventListener('click', async () => {
+  const query = crossQuery.value.trim();
+  if (!query) { crossStatus.textContent = 'Enter an identifier or text.'; return; }
+  let pattern;
+  try { pattern = crossPattern(query, document.getElementById('crossRefWord').checked, document.getElementById('crossRefCase').checked); }
+  catch { crossStatus.textContent = 'Invalid search.'; return; }
+  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx' && !SKIP_DIRS.test(p));
+  crossResults.replaceChildren(); crossScan.disabled = true; crossCancel.disabled = false;
+  let skipped = 0, matches = 0, files = 0, shown = 0;
+  const maxShown = 2000;
+  try {
+    for (let i = 0; i < paths.length; i++) {
+      if (run !== crossRun) return;
+      crossStatus.textContent = 'Searching ' + fmt(i + 1) + ' of ' + fmt(paths.length);
+      const path = paths[i], text = await readFolderSearchText(path);
+      if (run !== crossRun) return;
+      if (text === null) { skipped++; continue; }
+      const lines = text.split(/\r\n|\r|\n/);
+      let group = null;
+      for (let n = 0; n < lines.length; n++) {
+        pattern.lastIndex = 0;
+        let count = 0;
+        while (pattern.exec(lines[n])) count++;
+        if (!count) continue;
+        if (!group) { files++; group = document.createElement('section'); group.className = 'csv-profile-card'; }
+        matches += count;
+        if (shown >= maxShown) continue;
+        if (!group.isConnected) { group.append(csvMake('strong', '', path)); crossResults.append(group); }
+        const row = csvMake('button', 'folder-find-result'); row.type = 'button';
+        row.append(csvMake('span', 'folder-find-path', 'Line ' + fmt(n + 1) + ' · ' + fmt(count) + ' match(es)'),
+          csvMake('span', 'folder-find-snippet', lines[n].trim().slice(0, 300)));
+        row.addEventListener('click', () => crossJump(path, n + 1));
+        group.append(row); shown++;
+      }
+    }
+    crossStatus.textContent = fmt(matches) + ' matches in ' + fmt(files) + ' files · ' + fmt(skipped) +
+      ' skipped (over 2 MB or unavailable)' + (shown >= maxShown ? ' · Display limited to 2,000 matching lines' : '');
+  } catch (e) { if (run === crossRun) crossStatus.textContent = 'Search failed: ' + e.message; }
+  finally { if (run === crossRun) { crossScan.disabled = false; crossCancel.disabled = true; } }
+});
 // Resolve references lexically against the selected root. Only paths in the
 // selected file list are read, and external addresses are ignored.
 function dependencyTarget(path, href, root) {
