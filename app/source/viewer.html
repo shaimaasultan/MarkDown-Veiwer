@@ -665,9 +665,19 @@
     .csv-connection-arrow { color: var(--muted); overflow-wrap: anywhere; }
     #dependencyMapDlg { width: min(900px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
-    #crossRefDlg, #recentDlg, #securityDashDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
-    #crossRefDlg::backdrop, #recentDlg::backdrop, #securityDashDlg::backdrop { background: rgba(0,0,0,.45); }
+    #crossRefDlg, #recentDlg, #securityDashDlg, #workspaceDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #crossRefDlg::backdrop, #recentDlg::backdrop, #securityDashDlg::backdrop, #workspaceDlg::backdrop { background: rgba(0,0,0,.45); }
     #crossRefQuery { flex: 1; min-width: 10rem; }
+    #splitReadDlg { width: min(1500px, calc(100vw - 2rem)); height: 88vh; max-width: none; max-height: none; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #splitReadDlg[open] { display: flex; flex-direction: column; gap: .6rem; }
+    #splitReadDlg::backdrop { background: rgba(0,0,0,.45); }
+    .split-panes { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); flex: 1; min-height: 0; gap: .8rem; }
+    .split-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: .5rem; }
+    .split-pane select { max-width: 100%; }
+    .split-body { overflow: auto; flex: 1; min-height: 0; padding: 1rem; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+    .split-body:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .split-body pre { white-space: pre-wrap; }
+    @media(max-width: 650px) { .split-panes { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) minmax(0,1fr); } }
     #dependencyResults { margin-top: 1rem; }
     #dependencyResults .csv-connection-node { white-space: normal; text-align: start; }
     #dependencyResults .dependency-missing { border-color: var(--bad); color: var(--bad); background: var(--bg); }
@@ -999,6 +1009,7 @@
           <button type="button" role="menuitem" data-open="folder">📁 Open Folder…<span>Choose a folder and list its files</span></button>
           <button type="button" role="menuitem" data-open="files">📄 Open Files…<span>Choose individual files</span></button>
           <button type="button" role="menuitem" id="historyBtn">◷ Recent history<span>Reopen recently viewed documents and folders</span></button>
+          <button type="button" role="menuitem" id="workspaceBtn">▣ Workspaces<span>Save and restore a named workspace</span></button>
         </div>
       </div>
       <input type="file" id="picker" webkitdirectory directory multiple />
@@ -1030,6 +1041,7 @@
         <div id="compareMenu" class="menu" role="menu" hidden>
           <div class="menu-label">Compare versions</div>
           <button id="cmpBtn" type="button" role="menuitem" disabled title="Compare two supported text files side by side">📄 Compare files<span>Review differences and file characteristics side by side</span></button>
+          <button id="splitReadBtn" type="button" role="menuitem">▥ Side-by-side reading<span>Read two documents in separate panes</span></button>
           <button id="folderCompareBtn" type="button" role="menuitem">📊 Compare folders<span>Build a detailed folder comparison dashboard</span></button>
         </div>
       </div>
@@ -1155,6 +1167,17 @@
     </div>
   </dialog>
 
+  <dialog id="splitReadDlg" aria-labelledby="splitReadTitle">
+    <div class="csv-bar">
+      <h2 id="splitReadTitle">Side-by-side documents</h2>
+      <label><input id="splitSync" type="checkbox"> Sync scrolling</label>
+      <button id="splitClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <div class="split-panes">
+      <section class="split-pane"><label>Left document <select id="splitLeft" class="csv-btn"></select></label><div id="splitLeftBody" class="split-body" tabindex="0" aria-label="Left reading pane"></div></section>
+      <section class="split-pane"><label>Right document <select id="splitRight" class="csv-btn"></select></label><div id="splitRightBody" class="split-body" tabindex="0" aria-label="Right reading pane"></div></section>
+    </div>
+  </dialog>
   <dialog id="compare" aria-labelledby="cmpTitle">
     <div class="cmp-head">
       <h2 id="cmpTitle">⇄ Compare files</h2>
@@ -1177,6 +1200,17 @@
   </dialog>
 
   <input type="file" id="folderCompareLeftPicker" webkitdirectory directory multiple>
+  <dialog id="workspaceDlg" aria-labelledby="workspaceTitle">
+    <h2 id="workspaceTitle">Workspace bookmarks</h2>
+    <p>Save the current folder, document and view settings locally. Restore opens the document in this window when it is within the current folder, or in a new window.</p>
+    <div class="csv-bar">
+      <input id="workspaceName" type="text" maxlength="80" placeholder="Workspace name" aria-label="Workspace name">
+      <button id="workspaceSave" class="csv-btn" type="button">Save current</button>
+      <button id="workspaceClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <p id="workspaceStatus" role="status"></p>
+    <div id="workspaceList" class="csv-connections"></div>
+  </dialog>
   <dialog id="securityDashDlg" aria-labelledby="securityDashTitle">
     <h2 id="securityDashTitle">Folder security dashboard</h2>
     <p>Review supported text files using the viewer’s content checks. Files stay local and are never executed. This scan does not certify files as safe.</p>

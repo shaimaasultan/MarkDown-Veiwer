@@ -6218,6 +6218,81 @@ document.getElementById('recentClose').addEventListener('click', () => recentDlg
 document.getElementById('recentClear').addEventListener('click', () => showRecent('clear'));
 for (const control of [recentEnabled, recentLimit]) control.addEventListener('change', () =>
   showRecent('settings', { enabled: recentEnabled.checked ? 'on' : 'off', limit: recentLimit.value }));
+// Workspaces store a document (whose directory is the folder) and bounded view preferences.
+const workspaceDlg = document.getElementById('workspaceDlg');
+const workspaceName = document.getElementById('workspaceName');
+const workspaceStatus = document.getElementById('workspaceStatus');
+const workspaceList = document.getElementById('workspaceList');
+const workspaceBtn = document.getElementById('workspaceBtn');
+workspaceBtn.hidden = !APP;
+async function workspaceApi(action = '', values = {}) {
+  const r = await apiFetch('workspaces?' + new URLSearchParams({ action, ...values }));
+  const data = await r.json();
+  if (!r.ok || data.error) throw new Error('Workspace operation failed. Check the name and the 50-workspace limit.');
+  return data.items;
+}
+function workspacePrefs() {
+  return JSON.stringify(Object.fromEntries(Object.keys(PREFS).map(n => [n, loadPrefLive(n)])));
+}
+function restoreWorkspacePrefs(raw) {
+  let values;
+  try { values = JSON.parse(raw); } catch { return; }
+  for (const [name, allowed] of Object.entries(PREFS)) {
+    if (!allowed.includes(values?.[name])) continue;
+    const value = values[name];
+    if (name === 'theme') applyTheme(value, true);
+    else if (name === 'sidebar') setSidebar(value, true);
+    else if (name === 'size' || name === 'width') setViewPref(name, value);
+    else if (name === 'hiddenchars') { setRootPref(name, value); savePref(name, value); updateHiddenButton(); }
+    else if (name === 'pictures') { setRootPref(name, value); savePref(name, value); }
+    else { setRootPref(name, value); savePref(name, value); }
+  }
+  updateTocButton(); buildList(); updateSizeButtons();
+}
+async function renderWorkspaces(action = '', values = {}) {
+  try {
+    const items = await workspaceApi(action, values);
+    workspaceList.replaceChildren();
+    workspaceStatus.textContent = items.length + ' saved workspace(s).';
+    for (const item of items) {
+      const card = csvMake('section', 'csv-profile-card');
+      card.append(csvMake('strong', '', item.name), csvMake('span', 'csv-info', dirOf(item.path)),
+        csvMake('span', 'csv-info', item.path + (item.exists ? '' : ' · Missing file')));
+      const bar = csvMake('div', 'csv-bar');
+      const button = (label, fn) => {
+        const b = csvMake('button', 'csv-btn', label); b.type = 'button'; b.addEventListener('click', fn); bar.append(b); return b;
+      };
+      const open = button('Restore', async () => {
+        try {
+          const r = await apiFetch('workspace-open?' + new URLSearchParams({ path: item.path, name: item.name }));
+          if (!r.ok) { await renderWorkspaces(); workspaceStatus.textContent = 'The saved file is missing or unavailable.'; }
+          else workspaceDlg.close();
+        } catch { workspaceStatus.textContent = 'Could not restore workspace.'; }
+      });
+      open.disabled = !item.exists;
+      button('Rename', () => {
+        const next = prompt('New workspace name', item.name);
+        if (next && next.trim() !== item.name) renderWorkspaces('rename', { name: item.name, next: next.trim() });
+      });
+      button('Delete', () => {
+        if (confirm('Delete workspace “' + item.name + '”?')) renderWorkspaces('delete', { name: item.name });
+      });
+      card.append(bar); workspaceList.append(card);
+    }
+  } catch (e) { workspaceStatus.textContent = e.message; }
+}
+workspaceBtn.addEventListener('click', () => { workspaceDlg.showModal(); renderWorkspaces(); });
+document.getElementById('workspaceClose').addEventListener('click', () => workspaceDlg.close());
+document.getElementById('workspaceSave').addEventListener('click', async () => {
+  const name = workspaceName.value.trim();
+  if (!name || !currentPath || source !== 'app') { workspaceStatus.textContent = 'Open a local document and enter a workspace name.'; return; }
+  try {
+    const items = await workspaceApi();
+    if (items.some(i => i.name.toLowerCase() === name.toLowerCase()) && !confirm('Replace this workspace?')) return;
+    await renderWorkspaces('save', { name, path: currentPath, prefs: workspacePrefs() });
+    workspaceName.value = '';
+  } catch (e) { workspaceStatus.textContent = e.message; }
+});
 // Folder dashboard reuses the document checks without changing the open document or origin state.
 const securityDlg = document.getElementById('securityDashDlg');
 const securityStatus = document.getElementById('securityDashStatus');
@@ -6516,7 +6591,11 @@ document.getElementById('dependencyScan').addEventListener('click', async () => 
 });
 
 wireDropdown(document.getElementById('compareMenuBtn'), document.getElementById('compareMenu'), {
-  onSelect: item => item.id === 'cmpBtn' ? openCompare() : openFolderCompare()
+  onSelect: item => {
+    if (item.id === 'cmpBtn') openCompare();
+    else if (item.id === 'folderCompareBtn') openFolderCompare();
+    // Side-by-side reading handles its own click.
+  }
 });
 const documentMenuBtn = document.getElementById('documentMenuBtn');
 const splitTextBtn = document.getElementById('splitTextBtn');
@@ -8299,6 +8378,53 @@ document.getElementById('cmpPrev').addEventListener('click', () => stepCompare(-
 document.getElementById('cmpNext').addEventListener('click', () => stepCompare(1));
 document.getElementById('cmpClose').addEventListener('click', () => cmpDlg.close());
 
+// Split reading uses inert sanitized Markdown and plain text for other file types.
+const splitDlg = document.getElementById('splitReadDlg');
+const splitSelects = ['splitLeft', 'splitRight'].map(id => document.getElementById(id));
+const splitBodies = ['splitLeftBody', 'splitRightBody'].map(id => document.getElementById(id));
+const splitSync = document.getElementById('splitSync');
+const splitTokens = [0, 0];
+let splitScrolling = false;
+async function splitLoad(side) {
+  const path = splitSelects[side].value, body = splitBodies[side], token = ++splitTokens[side];
+  body.textContent = path ? 'Loading…' : 'Choose a document.';
+  if (!path) return;
+  const text = await readFolderSearchText(path, 4 * 1024 * 1024);
+  if (token !== splitTokens[side] || !splitDlg.open) return;
+  if (text === null) { body.textContent = 'File unavailable or larger than 4 MB.'; return; }
+  if (MD_RE.test(path)) {
+    try {
+      body.replaceChildren(sanitize(md.parse(text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, ''))));
+      body.querySelectorAll('a').forEach(a => { a.removeAttribute('href'); a.removeAttribute('target'); });
+    } catch { const pre = csvMake('pre', '', text); body.replaceChildren(pre); }
+  } else body.replaceChildren(csvMake('pre', '', text));
+  body.scrollTop = 0;
+}
+document.getElementById('splitReadBtn').addEventListener('click', () => {
+  for (const select of splitSelects) {
+    select.replaceChildren(new Option('Choose a document…', ''));
+    for (const path of mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx'))
+      select.append(new Option(listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path, path));
+  }
+  splitSelects[0].value = currentPath && [...splitSelects[0].options].some(o => o.value === currentPath) ? currentPath : '';
+  splitSelects[1].value = '';
+  splitSync.checked = false; splitDlg.showModal(); splitLoad(0); splitLoad(1);
+});
+splitSelects.forEach((select, i) => select.addEventListener('change', () => splitLoad(i)));
+document.getElementById('splitClose').addEventListener('click', () => splitDlg.close());
+splitDlg.addEventListener('close', () => { splitTokens[0]++; splitTokens[1]++; });
+splitBodies.forEach((body, side) => {
+  body.addEventListener('focusin', () => splitBodies.forEach((b,i) => b.classList.toggle('focused', i === side)));
+  body.addEventListener('scroll', () => {
+    if (!splitSync.checked || splitScrolling) return;
+    const other = splitBodies[1 - side], extent = body.scrollHeight - body.clientHeight;
+    if (extent <= 0) return;
+    const top = body.scrollTop / extent * Math.max(0, other.scrollHeight - other.clientHeight);
+    if (Math.abs(other.scrollTop - top) < 1) return;
+    splitScrolling = true; other.scrollTop = top;
+    requestAnimationFrame(() => { splitScrolling = false; });
+  });
+});
 // ---------------------------------------------------------------- compare two folders: local, exact-byte inventory plus a portable static HTML report.
 // The directory inputs grant access only to files the user selected. No file content is uploaded,
 // persisted, or written into the report; text line totals are calculated in memory for small files.
@@ -9607,6 +9733,13 @@ async function initApp() {
   updateSidebarAvailability();
   buildList();
   await openDoc(file);
+  const workspace = new URLSearchParams(location.search).get('workspace');
+  if (workspace) {
+    try {
+      const item = (await workspaceApi()).find(w => w.name === workspace && key(w.path) === key(file));
+      if (item) restoreWorkspacePrefs(item.prefs);
+    } catch { showToast('Workspace settings could not be restored.'); }
+  }
 }
 
 // Status line under the document path.

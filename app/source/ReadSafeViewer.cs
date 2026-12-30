@@ -1579,6 +1579,18 @@ static class Program
                 e.Response = env.CreateWebResourceResponse(new MemoryStream(), ok ? 204 : 404, ok ? "No Content" : "Not Found", "Content-Type: text/plain");
                 return;
             }
+            if (fromPage && u.AbsolutePath == "/" + Token + "/workspace-open")
+            {
+                string path = HistoryQuery(u.Query, "path"), name = HistoryQuery(u.Query, "name");
+                bool ok = HistoryFileValid(path) && name != null && name.Length <= 80;
+                if (ok)
+                {
+                    DocScope next = DocScope.For(Path.GetFullPath(path));
+                    app.Show(new ViewerForm(next.StartUrl + "&workspace=" + Uri.EscapeDataString(name), next, app));
+                }
+                e.Response = env.CreateWebResourceResponse(new MemoryStream(), ok ? 204 : 404, ok ? "No Content" : "Not Found", "Content-Type: text/plain");
+                return;
+            }
             byte[] request = Encoding.ASCII.GetBytes(e.Request.Method + " " + u.PathAndQuery + " HTTP/1.1\r\n" +
                                                      (range != null ? "Range: " + range + "\r\n" : "") +
                                                      (fromPage ? PageHeader + ": page\r\n" : "") + "\r\n");
@@ -1669,7 +1681,9 @@ static class Program
             return;
         }
 
-        if (rest == "history" && fromPage && !headOnly)
+        if (rest == "workspaces" && fromPage && !headOnly)
+            Send(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(WorkspaceRequest(q >= 0 ? target.Substring(q) : "")), null, false);
+        else if (rest == "history" && fromPage && !headOnly)
             Send(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(HistoryRequest(q >= 0 ? target.Substring(q) : "")), null, false);
         else if (rest == "firewall")
             Send(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(FirewallJson()), null, headOnly);
@@ -2119,6 +2133,81 @@ static class Program
         s.Write(hb, 0, hb.Length);
         if (!headOnly && body.Length > 0) s.Write(body, 0, body.Length);
         s.Flush();
+    }
+
+    // Named workspace records contain a document path and bounded view settings only.
+    static readonly object workspaceLock = new object();
+    static string WorkspaceEncode(string s) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(s ?? "")); }
+    static string WorkspaceDecode(string s) { return Encoding.UTF8.GetString(Convert.FromBase64String(s)); }
+    static string WorkspaceRequest(string query)
+    {
+        lock (workspaceLock)
+        {
+            string file = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolder), "workspaces.txt");
+            var records = new SortedDictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (File.Exists(file) && new FileInfo(file).Length < 200000)
+                    foreach (string line in File.ReadAllLines(file).Take(50))
+                    {
+                        try
+                        {
+                            string[] f = line.Split('|');
+                            if (f.Length != 3) continue;
+                            string name = WorkspaceDecode(f[0]), path = WorkspaceDecode(f[1]), prefs = WorkspaceDecode(f[2]);
+                            if (name.Length > 0 && name.Length <= 80 && path.Length <= 2048 && prefs.Length <= 200)
+                                records[name] = new[] { path, prefs };
+                        }
+                        catch { }
+                    }
+                string action = HistoryQuery(query, "action"), key = HistoryQuery(query, "name");
+                bool changed = false;
+                if (action == "save")
+                {
+                    string path = HistoryQuery(query, "path"), prefs = HistoryQuery(query, "prefs") ?? "";
+                    if (key != null && key.Length > 0 && key.Length <= 80 && !key.Any(char.IsControl) &&
+                        HistoryFileValid(path) && prefs.Length <= 200 && (records.ContainsKey(key) || records.Count < 50))
+                    { records[key] = new[] { Path.GetFullPath(path), prefs }; changed = true; }
+                    else return "{\"error\":true}";
+                }
+                if (action == "delete" && key != null) changed = records.Remove(key);
+                if (action == "rename")
+                {
+                    string next = HistoryQuery(query, "next");
+                    if (key == null || !records.ContainsKey(key) || string.IsNullOrWhiteSpace(next) ||
+                        next.Length > 80 || next.Any(char.IsControl) || records.ContainsKey(next)) return "{\"error\":true}";
+                    records[next] = records[key]; records.Remove(key); changed = true;
+                }
+                if (changed)
+                {
+                    StringBuilder data = new StringBuilder();
+                    foreach (var r in records)
+                        data.Append(WorkspaceEncode(r.Key)).Append('|').Append(WorkspaceEncode(r.Value[0])).Append('|')
+                            .Append(WorkspaceEncode(r.Value[1])).Append('\n');
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    string temp = file + "." + RandomHex(8) + ".new";
+                    try
+                    {
+                        using (FileStream fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (StreamWriter w = new StreamWriter(fs, new UTF8Encoding(false))) w.Write(data.ToString());
+                        if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                }
+                StringBuilder json = new StringBuilder("{\"items\":[");
+                bool first = true;
+                foreach (var r in records)
+                {
+                    if (!first) json.Append(',');
+                    first = false;
+                    json.Append("{\"name\":").Append(Json(r.Key)).Append(",\"path\":").Append(Json(ToWeb(r.Value[0])))
+                        .Append(",\"prefs\":").Append(Json(r.Value[1])).Append(",\"exists\":")
+                        .Append(File.Exists(r.Value[0]) ? "true" : "false").Append('}');
+                }
+                return json.Append("]}").ToString();
+            }
+            catch { return "{\"error\":true}"; }
+        }
     }
 
     // Local history contains paths and timestamps only. Reopening creates a new scope.
