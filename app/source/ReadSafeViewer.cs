@@ -1,4 +1,4 @@
-// ReadSafe Viewer - desktop app.
+﻿// ReadSafe Viewer - desktop app.
 //
 // Opens a .md file in the HTML viewer (viewer.html) inside the program's own window, using Microsoft's
 // WebView2 control. The page and its libraries are resources of the signed ReadSafeViewer.Content.dll
@@ -1570,6 +1570,15 @@ static class Program
             // Set only by the viewer's own script (see PageHeader); passed on as the fixed value or not at all.
             bool fromPage = false;
             try { fromPage = e.Request.Headers.Contains(PageHeader) && e.Request.Headers.GetHeader(PageHeader) == "page"; } catch { }
+            // Reopening is an explicit page action. Create a fresh scope rather than extending this window's boundary.
+            if (fromPage && u.AbsolutePath == "/" + Token + "/history-open")
+            {
+                string path = HistoryQuery(u.Query, "path");
+                bool ok = HistoryFileValid(path);
+                if (ok) app.Open(DocScope.For(Path.GetFullPath(path)));
+                e.Response = env.CreateWebResourceResponse(new MemoryStream(), ok ? 204 : 404, ok ? "No Content" : "Not Found", "Content-Type: text/plain");
+                return;
+            }
             byte[] request = Encoding.ASCII.GetBytes(e.Request.Method + " " + u.PathAndQuery + " HTTP/1.1\r\n" +
                                                      (range != null ? "Range: " + range + "\r\n" : "") +
                                                      (fromPage ? PageHeader + ": page\r\n" : "") + "\r\n");
@@ -1660,7 +1669,9 @@ static class Program
             return;
         }
 
-        if (rest == "firewall")
+        if (rest == "history" && fromPage && !headOnly)
+            Send(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(HistoryRequest(q >= 0 ? target.Substring(q) : "")), null, false);
+        else if (rest == "firewall")
             Send(stream, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(FirewallJson()), null, headOnly);
         else if (rest == "pref")
         {
@@ -2108,6 +2119,111 @@ static class Program
         s.Write(hb, 0, hb.Length);
         if (!headOnly && body.Length > 0) s.Write(body, 0, body.Length);
         s.Flush();
+    }
+
+    // Local history contains paths and timestamps only. Reopening creates a new scope.
+    static readonly object historyLock = new object();
+    static string HistoryFile()
+    {
+        return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolder), "history.txt");
+    }
+    static string HistoryQuery(string query, string name)
+    {
+        foreach (string part in (query ?? "").TrimStart('?').Split('&'))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && part.Substring(0, eq) == name)
+                try { return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' ')); } catch { return null; }
+        }
+        return null;
+    }
+    static bool HistoryFileValid(string path)
+    {
+        return path != null && path.Length <= 2048 && Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") &&
+               SingleInstance.IsViewable(path);
+    }
+    static string HistoryRequest(string query)
+    {
+        lock (historyLock)
+        {
+            bool enabled = true;
+            int limit = 25;
+            List<KeyValuePair<string, long>> entries = new List<KeyValuePair<string, long>>();
+            string file = HistoryFile();
+            try
+            {
+                if (File.Exists(file) && new FileInfo(file).Length < 300000)
+                {
+                    string[] lines = File.ReadAllLines(file);
+                    if (lines.Length > 0)
+                    {
+                        string[] settings = lines[0].Split('|');
+                        enabled = settings[0] != "off";
+                        if (settings.Length > 1 && (settings[1] == "10" || settings[1] == "25" || settings[1] == "50")) limit = int.Parse(settings[1]);
+                    }
+                    foreach (string line in lines.Skip(1).Take(50))
+                    {
+                        string[] fields = line.Split('|');
+                        long time;
+                        if (fields.Length != 2 || !long.TryParse(fields[0], out time)) continue;
+                        try
+                        {
+                            string path = Encoding.UTF8.GetString(Convert.FromBase64String(fields[1]));
+                            if (Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") && path.Length <= 2048)
+                                entries.Add(new KeyValuePair<string, long>(path, time));
+                        }
+                        catch { }
+                    }
+                }
+                string action = HistoryQuery(query, "action");
+                bool changed = false;
+                if (action == "clear") { entries.Clear(); changed = true; }
+                if (action == "settings")
+                {
+                    enabled = HistoryQuery(query, "enabled") != "off";
+                    string l = HistoryQuery(query, "limit");
+                    if (l == "10" || l == "25" || l == "50") limit = int.Parse(l);
+                    if (!enabled) entries.Clear();
+                    changed = true;
+                }
+                if (action == "record" && enabled)
+                {
+                    string path = HistoryQuery(query, "path");
+                    if (HistoryFileValid(path))
+                    {
+                        path = Path.GetFullPath(path);
+                        entries.RemoveAll(e => string.Equals(e.Key, path, StringComparison.OrdinalIgnoreCase));
+                        entries.Insert(0, new KeyValuePair<string, long>(path, (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds));
+                        changed = true;
+                    }
+                }
+                if (entries.Count > limit) entries.RemoveRange(limit, entries.Count - limit);
+                if (changed)
+                {
+                    StringBuilder data = new StringBuilder((enabled ? "on" : "off") + "|" + limit + "\n");
+                    foreach (var entry in entries)
+                        data.Append(entry.Value).Append('|').Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(entry.Key))).Append('\n');
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    string temp = file + "." + RandomHex(8) + ".new";
+                    try
+                    {
+                        using (FileStream fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (StreamWriter writer = new StreamWriter(fs, new UTF8Encoding(false))) writer.Write(data.ToString());
+                        if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                }
+                StringBuilder json = new StringBuilder("{\"enabled\":" + (enabled ? "true" : "false") + ",\"limit\":" + limit + ",\"entries\":[");
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (i > 0) json.Append(',');
+                    json.Append("{\"path\":").Append(Json(ToWeb(entries[i].Key))).Append(",\"time\":").Append(entries[i].Value)
+                        .Append(",\"exists\":").Append(File.Exists(entries[i].Key) ? "true" : "false").Append('}');
+                }
+                return json.Append("]}").ToString();
+            }
+            catch { return "{\"error\":true,\"entries\":[]}"; }
+        }
     }
 
     // ------------------------------------------------------------------ settings

@@ -556,6 +556,7 @@ async function openDoc(path, anchor, { fromHistory = false, scroll = null } = {}
   catch (e) { alert(e.message); return false; }
   if (!fromHistory && from && key(from.path) !== key(entry.path)) { navBack.push(from); navFwd.length = 0; }
   currentPath = entry.path;
+  if (APP && source === 'app') historyApi('record', { path: entry.path }).catch(() => {});
   fileStamp = entry.stamp || null;
   if (source === 'app') history.replaceState(null, '', '?file=' + encodeURIComponent(entry.path));
   currentSource = entry.text;
@@ -6059,8 +6060,55 @@ document.addEventListener('keydown', ev => {
   if (!typeMenu.hidden && ev.key === 'Escape') { setTypeMenuOpen(false); typeMenuBtn.focus(); }
 }, true);
 wireDropdown(document.getElementById('openMenuBtn'), document.getElementById('openMenu'), {
-  onSelect: item => (item.dataset.open === 'folder' ? picker : filePicker).click()
+  onSelect: item => { if (item.dataset.open) (item.dataset.open === 'folder' ? picker : filePicker).click(); }
 });
+async function historyApi(action = '', values = {}) {
+  const params = new URLSearchParams({ action, ...values });
+  const response = await apiFetch('history?' + params);
+  if (!response.ok) throw new Error('History is unavailable.');
+  const data = await response.json();
+  if (data.error) throw new Error('History could not be saved or read.');
+  return data;
+}
+const recentDlg = document.getElementById('recentDlg');
+const recentEnabled = document.getElementById('recentEnabled'), recentLimit = document.getElementById('recentLimit');
+const recentStatus = document.getElementById('recentStatus'), recentList = document.getElementById('recentList');
+async function showRecent(action = '', values = {}) {
+  try {
+    const data = await historyApi(action, values);
+    recentEnabled.checked = data.enabled; recentLimit.value = String(data.limit);
+    recentList.replaceChildren();
+    recentStatus.textContent = !data.enabled ? 'History is off.' : data.entries.length + ' recent documents';
+    const folders = new Set();
+    for (const entry of data.entries) {
+      const row = csvMake('div', 'csv-profile-card');
+      const label = csvMake('span', 'csv-info', new Date(entry.time).toLocaleString() + (entry.exists ? '' : ' · Missing file'));
+      const open = csvMake('button', 'csv-btn', entry.path); open.type = 'button'; open.disabled = !entry.exists;
+      open.addEventListener('click', async () => {
+        try {
+          const r = await apiFetch('history-open?' + new URLSearchParams({ path: entry.path }));
+          if (!r.ok) { await showRecent(); recentStatus.textContent = 'This file is no longer available.'; }
+          else recentDlg.close();
+        } catch { recentStatus.textContent = 'Could not reopen this file.'; }
+      });
+      row.append(open, label);
+      const folder = dirOf(entry.path);
+      if (folder && !folders.has(key(folder))) {
+        folders.add(key(folder));
+        const folderOpen = csvMake('button', 'csv-btn', 'Open folder: ' + folder); folderOpen.type = 'button'; folderOpen.disabled = !entry.exists;
+        folderOpen.addEventListener('click', () => open.click()); row.append(folderOpen);
+      }
+      recentList.append(row);
+    }
+  } catch (e) { recentStatus.textContent = e.message; }
+}
+const historyBtn = document.getElementById('historyBtn');
+historyBtn.hidden = !APP;
+historyBtn.addEventListener('click', () => { recentDlg.showModal(); showRecent(); });
+document.getElementById('recentClose').addEventListener('click', () => recentDlg.close());
+document.getElementById('recentClear').addEventListener('click', () => showRecent('clear'));
+for (const control of [recentEnabled, recentLimit]) control.addEventListener('change', () =>
+  showRecent('settings', { enabled: recentEnabled.checked ? 'on' : 'off', limit: recentLimit.value }));
 // Resolve references lexically against the selected root. Only paths in the
 // selected file list are read, and external addresses are ignored.
 function dependencyTarget(path, href, root) {

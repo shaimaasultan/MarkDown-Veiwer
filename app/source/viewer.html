@@ -995,6 +995,7 @@
           <div class="menu-label">Open files</div>
           <button type="button" role="menuitem" data-open="folder">📁 Open Folder…<span>Choose a folder and list its files</span></button>
           <button type="button" role="menuitem" data-open="files">📄 Open Files…<span>Choose individual files</span></button>
+          <button type="button" role="menuitem" id="historyBtn">◷ Recent history<span>Reopen recently viewed documents and folders</span></button>
         </div>
       </div>
       <input type="file" id="picker" webkitdirectory directory multiple />
@@ -1171,6 +1172,15 @@
   </dialog>
 
   <input type="file" id="folderCompareLeftPicker" webkitdirectory directory multiple>
+  <dialog id="recentDlg" aria-labelledby="recentTitle">
+    <h2 id="recentTitle">Recent history</h2>
+    <p>Stored locally on this computer. Reopening a folder opens its last viewed document.</p>
+    <label><input type="checkbox" id="recentEnabled"> Remember recently viewed files and folders</label>
+    <p><label>Retention <select id="recentLimit"><option value="10">10 entries</option><option value="25">25 entries</option><option value="50">50 entries</option></select></label></p>
+    <p id="recentStatus" role="status"></p>
+    <div id="recentList" class="csv-connections"></div>
+    <div class="csv-bar"><button id="recentClear" class="csv-btn" type="button">Clear history</button><button id="recentClose" class="csv-btn" type="button">Close</button></div>
+  </dialog>
   <dialog id="dependencyMapDlg" aria-labelledby="dependencyMapTitle">
     <h2 id="dependencyMapTitle">Folder dependency map</h2>
     <p id="dependencyMapStatus" role="status"></p>
