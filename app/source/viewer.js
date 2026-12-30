@@ -1275,6 +1275,95 @@ function csvGraphFilters(s, options, onChange) {
   return panel;
 }
 
+// Export only generated geometry and escaped labels. No document markup is copied into the report.
+function graphExportControls(s, current) {
+  const bar = csvMake('div', 'csv-bar'), scope = csvMake('select', 'csv-btn');
+  scope.setAttribute('aria-label', 'Graph export scope');
+  for (const [value, label] of [['current', 'Current view'], ['full', 'Full filtered graph']]) {
+    const o = csvMake('option', '', label); o.value = value; scope.append(o);
+  }
+  bar.append(csvMake('span', 'csv-info', 'Export graph'), scope);
+  const escape = v => String(v).replace(/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '')
+    .replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function model() {
+    const snapshot = current(scope.value);
+    if (!snapshot || !snapshot.nodes.length) throw new Error('No graph nodes to export.');
+    return snapshot;
+  }
+  function svgFor(m) {
+    const width = 1400, height = Math.max(600, Math.ceil(m.nodes.length / 8) * 65);
+    const positions = new Map(m.nodes.map((n, i) => [n.name, m.positions?.get(n.name) ||
+      { x: 90 + (i % 8) * 170, y: 40 + Math.floor(i / 8) * 65 }]));
+    const bounds = [...positions.values()];
+    const minX = Math.min(...bounds.map(p => p.x)) - 90, minY = Math.min(...bounds.map(p => p.y)) - 35;
+    const w = Math.max(200, Math.max(...bounds.map(p => p.x)) - minX + 90);
+    const h = Math.max(120, Math.max(...bounds.map(p => p.y)) - minY + 35);
+    let lines = '', nodes = '';
+    for (const e of m.edges) {
+      const a = positions.get(e.from), b = positions.get(e.to);
+      if (!a || !b) continue;
+      lines += '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '" stroke="#7894ad" stroke-width="1.4"/>';
+      if (e.label) lines += '<text x="' + ((a.x + b.x) / 2) + '" y="' + ((a.y + b.y) / 2 - 3) +
+        '" font-family="Segoe UI,Arial,sans-serif" font-size="10" fill="#40566b">' + escape(e.label) + '</text>';
+    }
+    for (const n of m.nodes) {
+      const p = positions.get(n.name);
+      nodes += '<g><title>' + escape(n.name) + '</title><circle cx="' + p.x + '" cy="' + p.y +
+        '" r="6" fill="#1673a5"/><text x="' + (p.x + 9) + '" y="' + (p.y + 4) +
+        '" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#19334b">' + escape(n.name) + '</text></g>';
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + Math.min(1400, height) +
+      '" viewBox="' + [minX,minY,w,h].join(' ') + '"><rect x="' + minX + '" y="' + minY + '" width="' + w +
+      '" height="' + h + '" fill="white"/>' + lines + nodes + '</svg>';
+  }
+  async function save(format) {
+    try {
+      const m = model(), svg = svgFor(m);
+      let blob, ext = format;
+      if (format === 'svg') blob = new Blob([svg], { type: 'image/svg+xml' });
+      else if (format === 'png') {
+        const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        try {
+          const img = new Image();
+          await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
+          const canvas = document.createElement('canvas'); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+          blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+          if (!blob) throw new Error('PNG conversion failed.');
+        } finally { URL.revokeObjectURL(url); }
+      } else {
+        const rows = m.edges.map(e => '<tr><td>' + escape(e.from) + '</td><td>' + escape(e.to) +
+          '</td><td>' + escape(e.label || '') + '</td></tr>').join('');
+        const html = '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+          '<title>Graph report</title><style>body{font:15px Segoe UI,Arial;max-width:1100px;margin:2rem auto;color:#19334b}svg{width:100%;height:auto;border:1px solid #ccd7df}td,th{padding:.4rem;border-bottom:1px solid #ccd7df;text-align:left}table{border-collapse:collapse;width:100%}</style>' +
+          '<h1>Graph report</h1><p>' + escape(s.path) + ' · ' + m.nodes.length + ' nodes · ' + m.edges.length +
+          ' edges · ' + escape(scope.selectedOptions[0].textContent) + '</p>' + svg +
+          '<h2>Connections</h2><table><thead><tr><th>From</th><th>To</th><th>Label</th></tr></thead><tbody>' + rows + '</tbody></table></html>';
+        blob = new Blob([html], { type: 'text/html' });
+      }
+      const types = { svg: 'image/svg+xml', png: 'image/png', html: 'text/html' };
+      const name = (s.path.split('/').pop().replace(/\.[^.]+$/, '') || 'graph') + '-graph.' + ext;
+      await saveFileAs(blob, name, { description: format.toUpperCase(), accept: { [types[format]]: ['.' + ext] } });
+    } catch (e) { showToast('Graph export failed: ' + e.message); }
+  }
+  for (const format of ['svg', 'png', 'html']) {
+    const b = csvMake('button', 'csv-btn', format.toUpperCase()); b.type = 'button';
+    b.addEventListener('click', () => save(format)); bar.append(b);
+  }
+  bar.append(csvMake('span', 'csv-info', 'Maximum 400 nodes / 1,500 edges'));
+  return bar;
+}
+function graphExportModel(rows, options, positions = null) {
+  const nodes = new Map(), edges = [];
+  for (const row of rows) {
+    const from = (row[options.from] || '').trim(), to = (row[options.to] || '').trim();
+    if (!from || !to || edges.length >= 1500 || nodes.size + Number(!nodes.has(from)) + Number(!nodes.has(to) && from !== to) > 400) continue;
+    nodes.set(from, { name: from }); nodes.set(to, { name: to });
+    edges.push({ from, to, label: options.label < 0 ? '' : (row[options.label] || '').trim() });
+  }
+  return { nodes: [...nodes.values()], edges, positions };
+}
 function renderCsvGraph(s) {
   const make = csvMake, options = csvGraphOptions;
   if (options.layout === 'network') { renderCsvNetwork(s); return; }
@@ -1299,6 +1388,7 @@ function renderCsvGraph(s) {
     wrap.append(select); bar.append(wrap);
   };
   let page = 0, selectedFinding = null, analysis = null;
+  let visibleRows = [];
   let graphRows = filterCsvGraphRows(s.data, options);
   const filters = csvGraphFilters(s, options, () => {
     graphRows = filterCsvGraphRows(s.data, options); page = 0; updateAnalysis(); draw();
@@ -1365,6 +1455,14 @@ function renderCsvGraph(s) {
     }
     const sources = [...groups.entries()], size = 15, pages = Math.max(1, Math.ceil(sources.length / size));
     page = Math.max(0, Math.min(page, pages - 1));
+    visibleRows = [];
+    for (const [from, targets] of sources.slice(page * size, (page + 1) * size))
+      for (const entry of targets.values())
+        for (let i = 0; i < entry.count && visibleRows.length < 1500; i++) {
+          const row = []; row[options.from] = from; row[options.to] = entry.to;
+          if (options.label >= 0) row[options.label] = entry.label;
+          visibleRows.push(row);
+        }
     info.textContent = plural(sources.length, 'source') + ' · ' + plural(count, 'connection row') + ' of ' + fmt(s.data.length) + ' total rows' +
       (empty ? ' · ' + fmt(empty) + ' rows with empty endpoints' : '');
     pageInfo.textContent = 'Page ' + (page + 1) + ' of ' + pages;
@@ -1399,7 +1497,10 @@ function renderCsvGraph(s) {
   bar.querySelectorAll('select').forEach(select => select.addEventListener('change', () => {
     graphRows = filterCsvGraphRows(s.data, options); refreshAnalysis();
   }));
-  view.append(bar, filters, analysisPanel, info, pager, list); (s.host || output).replaceChildren(view); refreshAnalysis();
+  const exportBar = graphExportControls(s, scope => graphExportModel(scope === 'current' ? visibleRows :
+    graphRows.filter(row => (!selectedFinding || selectedFinding.has((row[options.from] || '').trim()) || selectedFinding.has((row[options.to] || '').trim())) &&
+      (!search.value.trim() || [row[options.from], row[options.to], row[options.label]].some(v => (v || '').toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))), options));
+  view.append(bar, exportBar, filters, analysisPanel, info, pager, list); (s.host || output).replaceChildren(view); refreshAnalysis();
 }
 
 function renderCsvNetwork(s) {
@@ -1668,7 +1769,15 @@ function renderCsvNetwork(s) {
       ' · Limit 400 nodes and 1,500 edges. Drag to pan or move nodes. Scroll to zoom.';
     select(null); resize();
   }
-  view.append(bar, filters, info, surface); (s.host || output).replaceChildren(view);
+  const exportBar = graphExportControls(s, scope => {
+    const positions = new Map(nodes.map(n => [n.name, { x: n.x, y: n.y }]));
+    if (scope === 'full') return { nodes: nodes.map(n => ({ name: n.name })), edges: edges.map(e => ({ from: e.a.name, to: e.b.name, label: e.label })), positions };
+    const visible = nodes.filter(n => n.x * scale + tx >= 0 && n.x * scale + tx <= width && n.y * scale + ty >= 0 && n.y * scale + ty <= height);
+    const names = new Set(visible.map(n => n.name));
+    return { nodes: visible.map(n => ({ name: n.name })), edges: edges.filter(e => names.has(e.a.name) && names.has(e.b.name))
+      .map(e => ({ from: e.a.name, to: e.b.name, label: e.label })), positions };
+  });
+  view.append(bar, exportBar, filters, info, surface); (s.host || output).replaceChildren(view);
   const observer = new ResizeObserver(() => { if (!view.isConnected) { observer.disconnect(); cancelAnimationFrame(frame); return; } resize(); });
   observer.observe(canvas); load();
 }
