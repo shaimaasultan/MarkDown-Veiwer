@@ -27,6 +27,7 @@ By **Shaimaa Said Soltan** · [MIT License](LICENSE) ([please credit](#please-cr
 - **Workspace bookmarks**: use **Open → Workspaces** to save a named local document and its folder context with view preferences, including theme and file-type filters. Restore opens a new window with those settings. Rename or delete bookmarks in the panel. Missing documents are marked unavailable. Up to 50 workspaces are stored locally.
 - **Side-by-side reading**: choose **Compare → Side-by-side reading** to read two files from the current folder. Each pane scrolls independently, with optional proportional synchronized scrolling. Markdown is sanitized and other supported files are shown as text. Files over 4 MB and Excel workbooks are excluded.
 - **Document tabs**: opening a document adds a tab in the current window. Pin tabs to keep them at the front, unpin or close them using the tab controls, and switch with Ctrl+Tab or Ctrl+Shift+Tab. Tabs and pins last for the current window session.
+- **Offline PDF viewer**: open a local PDF to navigate pages, zoom, show thumbnails and search embedded text. PDF.js is bundled locally. PDF scripts, links, forms and actions are not activated. Scanned pages require OCR elsewhere for text search. Search covers up to 1,000 pages and thumbnails up to 200.
 - **Recent history**: use **Open → Recent history** to reopen local documents and their folders in a new viewer window. The list stores paths and timestamps locally, supports 10, 25 or 50 entries, and marks missing files. Clear it or turn remembering off in the panel. Network paths and browser-only file selections are excluded.
 - **Graph layouts**: in Network view choose Hierarchical, Circular, Radial or Network. Layouts use stable input order and arrange disconnected groups separately where applicable. Fit, zoom and Rearrange are available in the toolbar. The selection is retained while switching views for the same file.
 - **Graph export**: export Connections or Network views as SVG, PNG or an offline HTML report. Choose the current page or visible network nodes, or the full filtered graph. Exports are limited to 400 nodes and 1,500 edges. HTML includes an escaped connection table and uses no scripts or external resources.
@@ -416,6 +417,7 @@ a new empty Edge profile that cannot look up any host name.
 | KaTeX | 0.19.1 | MIT |
 | highlight.js | 11.12.0 | BSD-3-Clause |
 | Mermaid | 12.2.0 | MIT |
+| PDF.js | 5.4.296 | Apache-2.0 |
 | Microsoft WebView2 SDK | 1.0.4314.35 | see `app\Setup Scripts\webview2\WebView2-SDK-LICENSE.txt` |
 
 The original viewer was made using GPT-5; this version was extended and tested with Claude Code (Anthropic).

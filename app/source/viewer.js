@@ -466,13 +466,13 @@ async function readBinaryDoc(path) {
                                  : res.status === 413 ? `File is too large to show: ${path}` : `File not found: ${path}`);
     buf = await res.arrayBuffer();
     return { path, stamp: res.headers.get('ETag'), text: '', bytes: new Uint8Array(buf),
-             info: { bytes: buf.byteLength, bom: 'none', name: 'Excel workbook (read as values)', validUtf8: true, note: '' } };
+             info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
   }
   const entry = fileMap.get(key(path));
   if (!entry) throw new Error(`File not found: ${path}`);
   buf = await entry.file.arrayBuffer();
   return { path: entry.path, text: '', bytes: new Uint8Array(buf),
-           info: { bytes: buf.byteLength, bom: 'none', name: 'Excel workbook (read as values)', validUtf8: true, note: '' } };
+           info: { bytes: buf.byteLength, bom: 'none', name: /\.pdf$/i.test(path) ? 'PDF document' : 'Excel workbook (read as values)', validUtf8: true, note: '' } };
 }
 
 async function readDoc(path) {
@@ -608,10 +608,13 @@ async function openDoc(path, anchor, { fromHistory = false, scroll = null } = {}
   if (sourceDraft) { srcEditor.value = currentSource; srcEditMode = false; updateSrcEditorUi(); }
   const from = currentPath ? { path: currentPath, scroll: content.scrollTop } : null;
   let entry;
-  try { entry = MEDIA_FILE.test(path) && !MD_RE.test(path) ? mediaEntry(path) : /\.xlsx$/i.test(path) ? await readBinaryDoc(path) : await readDoc(path); }
+  try { entry = MEDIA_FILE.test(path) && !MD_RE.test(path) ? mediaEntry(path) : /\.(xlsx|pdf)$/i.test(path) ? await readBinaryDoc(path) : await readDoc(path); }
   catch (e) { alert(e.message); return false; }
   if (!fromHistory && from && key(from.path) !== key(entry.path)) { navBack.push(from); navFwd.length = 0; }
   currentPath = entry.path;
+  if (pdfSession && !/\.pdf$/i.test(currentPath)) {
+    pdfSession.cancelled = true; pdfSession.task?.destroy().catch(() => {}); pdfSession = null;
+  }
   if (APP && source === 'app') historyApi('record', { path: entry.path }).catch(() => {});
   fileStamp = entry.stamp || null;
   if (source === 'app') history.replaceState(null, '', '?file=' + encodeURIComponent(entry.path));
@@ -771,7 +774,7 @@ setInterval(async () => {
       }
       return;
     }
-    const entry = /\.xlsx$/i.test(currentPath) ? await readBinaryDoc(currentPath) : await readDoc(currentPath);
+    const entry = /\.(xlsx|pdf)$/i.test(currentPath) ? await readBinaryDoc(currentPath) : await readDoc(currentPath);
     fileStamp = entry.stamp || stamp;
     currentSource = entry.text;
     currentInfo = entry.info;
@@ -2715,7 +2718,8 @@ const FILE_TYPES = [
   // Appended so stored type-filter bitmasks for existing categories retain their meaning.
   { id: 'html',   icon: '🌐', label: 'HTML',            exts: ['html', 'htm'] },
   { id: 'tex',    icon: 'TeX', label: 'TeX',            exts: ['tex', 'latex'] },
-  { id: 'graph',  icon: '◇',   label: 'Mermaid graphs', exts: ['mmd', 'mermaid'] }
+  { id: 'graph',  icon: '◇',   label: 'Mermaid graphs', exts: ['mmd', 'mermaid'] },
+  { id: 'pdf',    icon: '▤',   label: 'PDF',            exts: ['pdf'] }
 ];
 const TYPE_BY_EXT = new Map(FILE_TYPES.flatMap(t => t.exts.map(e => [e, t])));
 const extOf = p => { const m = /\.([^./\\]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : ''; };
@@ -2865,6 +2869,102 @@ function renderGraphDocument() {
   });
 }
 
+let pdfSession = null;
+let pdfLibrary = null;
+async function renderPdfDocument() {
+  const path = currentPath, bytes = currentBinary;
+  if (pdfSession) { pdfSession.cancelled = true; pdfSession.task?.destroy().catch(() => {}); }
+  const session = pdfSession = { cancelled: false, task: null };
+  const view = csvMake('div', 'csv-view'), bar = csvMake('div', 'csv-bar');
+  const status = csvMake('span', 'csv-info', 'Loading PDF locally…');
+  const pages = csvMake('div', 'pdf-page'), thumbs = csvMake('div', 'pdf-thumbs');
+  const pageNo = csvMake('input', 'csv-btn'); pageNo.type = 'number'; pageNo.min = '1'; pageNo.value = '1';
+  pageNo.setAttribute('aria-label', 'PDF page number');
+  const zoom = csvMake('select', 'csv-btn'); zoom.setAttribute('aria-label', 'PDF zoom');
+  for (const z of [50,75,100,125,150,200,300]) { const o = csvMake('option', '', z + '%'); o.value = z; zoom.append(o); }
+  zoom.value = '100';
+  const query = csvMake('input', 'csv-search'); query.type = 'search'; query.placeholder = 'Find PDF text…';
+  query.setAttribute('aria-label', 'Find PDF text');
+  const button = (label, fn) => { const b = csvMake('button', 'csv-btn', label); b.type = 'button'; b.addEventListener('click', fn); bar.append(b); return b; };
+  let doc, page = 1, renderId = 0, renderTask = null, matches = [], matchAt = -1;
+  const thumbToggle = button('▤ Thumbnails', () => { thumbs.hidden = !thumbs.hidden; if (!thumbs.hidden) loadThumbs(); });
+  thumbs.hidden = true;
+  button('← Previous', () => showPage(page - 1));
+  bar.append(pageNo); button('Next →', () => showPage(page + 1)); bar.append(zoom, query);
+  button('Find', () => findText()); button('Next match', () => { if (matches.length) { matchAt = (matchAt + 1) % matches.length; showPage(matches[matchAt]); } });
+  bar.append(status);
+  const area = csvMake('div', 'pdf-area'); area.append(thumbs, pages); view.append(bar, area); output.replaceChildren(view);
+  function showPage(n) {
+    if (!doc || n < 1 || n > doc.numPages) return;
+    page = n; pageNo.value = String(n); drawPage();
+  }
+  async function drawPage() {
+    const id = ++renderId;
+    if (renderTask) { renderTask.cancel(); renderTask = null; }
+    try {
+      const p = await doc.getPage(page);
+      if (id !== renderId || session.cancelled || !view.isConnected) return;
+      const viewport = p.getViewport({ scale: Number(zoom.value) / 100 });
+      if (viewport.width * viewport.height > 16000000) throw new Error('Page exceeds the rendering size limit. Reduce zoom.');
+      const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+      canvas.setAttribute('aria-label', 'PDF page ' + page); canvas.setAttribute('role', 'img');
+      pages.replaceChildren(canvas);
+      renderTask = p.render({ canvasContext: canvas.getContext('2d'), viewport, annotationMode: 0 });
+      await renderTask.promise;
+      if (id === renderId) status.textContent = 'Page ' + page + ' of ' + doc.numPages + (matches.length ? ' · ' + (matchAt + 1) + '/' + matches.length + ' matching pages' : '');
+    } catch (e) { if (e.name !== 'RenderingCancelledException' && id === renderId) status.textContent = 'PDF rendering failed: ' + e.message; }
+  }
+  let thumbsLoaded = false;
+  async function loadThumbs() {
+    if (thumbsLoaded) return; thumbsLoaded = true;
+    for (let i = 1; i <= Math.min(doc?.numPages || 0, 200); i++) {
+      if (session.cancelled || !view.isConnected) return;
+      try {
+        const p = await doc.getPage(i), vp = p.getViewport({ scale: .15 });
+        const b = csvMake('button', 'csv-btn'); b.type = 'button'; b.setAttribute('aria-label', 'Page ' + i);
+        const c = document.createElement('canvas'); c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+        b.append(c, document.createTextNode(String(i))); b.addEventListener('click', () => showPage(i)); thumbs.append(b);
+        await p.render({ canvasContext: c.getContext('2d'), viewport: vp, annotationMode: 0 }).promise;
+      } catch { thumbs.append(csvMake('span', 'csv-info', 'Page ' + i + ' unavailable')); }
+    }
+    if (doc?.numPages > 200) thumbs.append(csvMake('span', 'csv-info', 'First 200 thumbnails shown.'));
+  }
+  async function findText() {
+    if (!doc) return;
+    const q = query.value.trim().toLocaleLowerCase(); matches = []; matchAt = -1;
+    if (!q) { status.textContent = 'Enter text to find.'; return; }
+    status.textContent = 'Searching PDF…';
+    try {
+      for (let i = 1; i <= Math.min(doc.numPages, 1000); i++) {
+        if (session.cancelled || !view.isConnected) return;
+        const p = await doc.getPage(i), t = await p.getTextContent();
+        if (t.items.map(x => x.str || '').join(' ').toLocaleLowerCase().includes(q)) matches.push(i);
+      }
+      if (matches.length) { matchAt = 0; showPage(matches[0]); }
+      else status.textContent = 'No text matches in first ' + Math.min(doc.numPages, 1000) + ' pages. Scanned pages need OCR.';
+    } catch (e) { status.textContent = 'Search failed: ' + e.message; }
+  }
+  pageNo.addEventListener('change', () => showPage(Number(pageNo.value)));
+  zoom.addEventListener('change', drawPage);
+  query.addEventListener('keydown', e => { if (e.key === 'Enter') findText(); });
+  try {
+    // Import the bundled worker module first. PDF.js then uses its in-process fallback,
+    // avoiding worker permissions and any document-supplied URLs.
+    await import('./lib/pdfjs/pdf.worker.min.mjs');
+    pdfLibrary ||= await import('./lib/pdfjs/pdf.min.mjs');
+    if (session.cancelled || currentPath !== path) return;
+    session.task = pdfLibrary.getDocument({ data: bytes.slice(), isEvalSupported: false,
+      useSystemFonts: false, disableFontFace: true, disableAutoFetch: true, disableStream: true,
+      useWorkerFetch: false, enableXfa: false, stopAtErrors: true, maxImageSize: 16000000 });
+    doc = await session.task.promise;
+    if (session.cancelled || !view.isConnected) return;
+    pageNo.max = String(doc.numPages); showPage(1);
+    specialStats = () => statsLine([['PDF', doc.numPages + ' pages · ' + fmt(bytes.length) + ' bytes'],
+      ['How this file is shown', 'Offline canvas rendering. PDF actions, scripts and links are not activated.']]);
+    specialStats();
+  } catch (e) { if (!session.cancelled) status.textContent = 'Could not open PDF: ' + e.message; }
+}
+
 function renderSpecialDocument() {
   const t = typeOf(currentPath);
   specialStats = null;
@@ -2874,6 +2974,7 @@ function renderSpecialDocument() {
   else if (t.id === 'json') { renderJsonDocument(); specialStats = updateJsonStats; }
   else if (t.id === 'xml') { renderXmlDocument(); specialStats = updateXmlStats; }
   else if (t.id === 'xlsx') renderXlsxDocument();
+  else if (t.id === 'pdf') renderPdfDocument();
   else if (t.id === 'graph') renderGraphDocument();
   else if (t.id === 'ipynb') renderNotebookDocument();
   else renderCodeDocument(t);
@@ -5606,6 +5707,7 @@ function highlightFolderMatchesInOpenDocument(query) {
 // Stream app files and reject oversized inputs before buffering them. The file path still goes through
 // the app's scoped /fs/ endpoint, which applies the same folder boundary and Defender checks as Open.
 async function readFolderSearchText(path, maxBytes = 2 * 1024 * 1024) {
+  if (/\.(pdf|xlsx)$/i.test(path)) return null;
   if (source !== 'app') {
     try {
       const entry = fileMap.get(key(path));
@@ -5661,7 +5763,7 @@ async function searchFolderFiles() {
   } catch { findInput.classList.add('invalid'); findCount.textContent = 'Invalid search'; findCount.className = 'none'; return; }
   findInput.classList.remove('invalid');
   folderSearchQueryKey = queryKey;
-  const candidates = mdPaths.filter(path => typeOf(path) && typeOf(path).id !== 'xlsx' && !SKIP_DIRS.test(path));
+  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
   const found = [];
   folderFindResults.setAttribute('aria-busy', 'true');
   let skipped = 0, totalMatches = 0, countTruncated = false;
@@ -6379,7 +6481,7 @@ async function securityJump(path, line) {
 }
 securityScan.addEventListener('click', async () => {
   const run = ++securityRun;
-  const paths = mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx' && !SKIP_DIRS.test(p));
+  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   let scanned = 0, skipped = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
   const findings = [];
   securityResults.replaceChildren(); securityScan.disabled = true; securityCancel.disabled = false;
@@ -6497,7 +6599,7 @@ crossScan.addEventListener('click', async () => {
   let pattern;
   try { pattern = crossPattern(query, document.getElementById('crossRefWord').checked, document.getElementById('crossRefCase').checked); }
   catch { crossStatus.textContent = 'Invalid search.'; return; }
-  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx' && !SKIP_DIRS.test(p));
+  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   crossResults.replaceChildren(); crossScan.disabled = true; crossCancel.disabled = false;
   let skipped = 0, matches = 0, files = 0, shown = 0;
   const maxShown = 2000;
@@ -8378,13 +8480,13 @@ async function cmpLoadPath(side, path) {
 function openCompare() {
   if (!currentPath) return;
   cmpLoadTokens.left++; cmpLoadTokens.right++;
-  const initialLeft = typeOf(currentPath)?.id === 'xlsx' ? '' : currentPath;
-  const accept = FILE_TYPES.filter(t => t.id !== 'xlsx').flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
+  const initialLeft = ['xlsx', 'pdf'].includes(typeOf(currentPath)?.id) ? '' : currentPath;
+  const accept = FILE_TYPES.filter(t => !['xlsx', 'pdf'].includes(t.id)).flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
   cmpFile.accept = accept; cmpFileLeft.accept = accept;
   for (const select of [cmpLeft, cmpOther]) {
     select.replaceChildren(new Option('Choose a file from this folder…', ''));
     for (const path of mdPaths) {
-      if (!typeOf(path) || typeOf(path).id === 'xlsx') continue;
+      if (!typeOf(path) || ['xlsx', 'pdf'].includes(typeOf(path).id)) continue;
       const label = listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path;
       select.append(new Option(label, path));
     }
@@ -8460,7 +8562,7 @@ async function splitLoad(side) {
 document.getElementById('splitReadBtn').addEventListener('click', () => {
   for (const select of splitSelects) {
     select.replaceChildren(new Option('Choose a document…', ''));
-    for (const path of mdPaths.filter(p => typeOf(p) && typeOf(p).id !== 'xlsx'))
+    for (const path of mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf'].includes(typeOf(p).id)))
       select.append(new Option(listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path, path));
   }
   splitSelects[0].value = currentPath && [...splitSelects[0].options].some(o => o.value === currentPath) ? currentPath : '';

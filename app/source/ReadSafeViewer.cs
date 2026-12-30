@@ -69,7 +69,7 @@ static class Program
         ".bat", ".cmd", ".c", ".h", ".cpp", ".hpp", ".cc", ".go", ".rs", ".rb", ".php", ".swift", ".vb", ".r", ".lua", ".pl",
         ".html", ".htm", ".css", ".scss", ".less", ".vue", ".diff", ".patch", ".tex", ".latex", ".mmd", ".mermaid",
         ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".env", ".editorconfig", ".gitignore", ".gitattributes", ".npmrc",
-        ".txt", ".text", ".log", ".out", ".rst"
+        ".txt", ".text", ".log", ".out", ".rst", ".pdf"
     };
     static readonly HashSet<string> MediaTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -83,11 +83,11 @@ static class Program
         { "node_modules", ".git", ".venv", "venv", "__pycache__", "bin", "obj" };
 
     // Largest file handed out from disk (it is read into memory whole): text and SVG, and media.
-    static readonly HashSet<string> TextTypes = new HashSet<string>(DocTypes.Where(e => e != ".xlsx").Concat(new[] { ".svg" }), StringComparer.OrdinalIgnoreCase);
+    static readonly HashSet<string> TextTypes = new HashSet<string>(DocTypes.Where(e => e != ".xlsx" && e != ".pdf").Concat(new[] { ".svg" }), StringComparer.OrdinalIgnoreCase);
     const long MaxTextBytes = 50L << 20, MaxMediaBytes = 200L << 20;
 
     // Bundled libraries: only these file types, and only from inside the lib folder.
-    static readonly HashSet<string> LibTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".js", ".css", ".woff2", ".woff", ".ttf" };
+    static readonly HashSet<string> LibTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".js", ".mjs", ".css", ".woff2", ".woff", ".ttf" };
 
     static string appDir;
 
@@ -1889,7 +1889,7 @@ static class Program
         string ext = Path.GetExtension(full);
         // No larger than the viewer itself would read: text up to MaxTextBytes (it is also copied as UTF-16), Excel
         // up to MaxMediaBytes.
-        if (!TextTypes.Contains(ext) && !ext.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)) scan = "notscanned";
+        if (!TextTypes.Contains(ext) && !ext.Equals(".xlsx", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase)) scan = "notscanned";
         else if (length > (TextTypes.Contains(ext) ? MaxTextBytes : MaxMediaBytes)) scan = "toolarge";
         else
         {
@@ -2327,7 +2327,7 @@ static class Program
         { "pictures", new[] { "shown", "blocked" } },
         { "size", new[] { "normal", "small", "large", "larger", "largest" } },
         { "width", new[] { "full", "normal", "wide" } },
-        { "types", new[] { "all" }.Concat(Enumerable.Range(1, 511).Select(i => "t" + i)).ToArray() }
+        { "types", new[] { "all" }.Concat(Enumerable.Range(1, 16383).Select(i => "t" + i)).ToArray() }
     };
     static readonly object prefLock = new object();
 
