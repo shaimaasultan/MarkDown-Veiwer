@@ -83,6 +83,12 @@
     input[type=file] { display: none; }
     .toolbar-group { display: flex; flex: 0 1 auto; align-items: center; gap: .45rem; flex-wrap: wrap; max-width: 100%; padding: .1rem .65rem; border-inline-end: 1px solid var(--border); }
     .toolbar-group:last-child { border-inline-end: 0; }
+    #docTabs:not([hidden]) { display: flex; flex-wrap: nowrap; gap: .35rem; align-items: center; overflow-x: auto; padding: .45rem .8rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+    .doc-tab { display: inline-flex; align-items: center; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+    .doc-tab.active { border-color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+    .doc-tab button { border: 0; background: transparent; color: var(--fg); padding: .4rem .45rem; cursor: pointer; }
+    .doc-tab .tab-name { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .doc-tab button:hover { background: var(--active); }
     .toolbar-nav { flex: 1 1 26rem; flex-wrap: nowrap; padding-inline-start: 0; }
     .toolbar-nav h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .toolbar-view { border-inline-end: 0; }
@@ -1395,6 +1401,7 @@
       <ul id="fileList"></ul>
     </aside>
     <section id="content">
+      <div id="docTabs" role="group" aria-label="Open document tabs" hidden></div>
       <div id="findBar" role="search" hidden>
         <input id="findInput" type="search" placeholder="Find in document…" aria-label="Find in document" autocomplete="off" spellcheck="false">
         <span id="findCount" aria-live="polite"></span>

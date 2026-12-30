@@ -542,6 +542,62 @@ function mediaEntry(path) {
 
 // Documents visited by following links or the file list, for Back / Forward.
 const navBack = [], navFwd = [];
+const docTabBar = document.getElementById('docTabs');
+const docTabs = [];
+function renderDocTabs() {
+  docTabBar.hidden = !docTabs.length;
+  docTabBar.replaceChildren();
+  const sorted = [...docTabs.filter(t => t.pinned), ...docTabs.filter(t => !t.pinned)];
+  for (const tab of sorted) {
+    const active = currentPath && key(currentPath) === key(tab.path);
+    const item = document.createElement('div');
+    item.className = 'doc-tab' + (active ? ' active' : '');
+    const make = (label, title, action) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+      b.title = title; b.setAttribute('aria-label', title); b.addEventListener('click', action); item.append(b); return b;
+    };
+    const name = make(fileName(tab.path), tab.path, () => activateDocTab(tab));
+    name.className = 'tab-name'; name.setAttribute('aria-current', active ? 'true' : 'false');
+    const pin = make(tab.pinned ? '📌' : '♧', tab.pinned ? 'Unpin ' + fileName(tab.path) : 'Pin ' + fileName(tab.path), () => {
+      tab.pinned = !tab.pinned; renderDocTabs();
+    });
+    pin.setAttribute('aria-pressed', String(tab.pinned));
+    make('×', 'Close ' + fileName(tab.path), () => closeDocTab(tab));
+    docTabBar.append(item);
+  }
+}
+function rememberDocTab(path, previous) {
+  if (!path) return;
+  if (previous) {
+    const old = docTabs.find(t => key(t.path) === key(previous.path));
+    if (old) old.scroll = previous.scroll;
+  }
+  if (!docTabs.some(t => key(t.path) === key(path))) docTabs.push({ path, pinned: false, scroll: 0 });
+  renderDocTabs();
+}
+async function activateDocTab(tab) {
+  if (currentPath && key(currentPath) === key(tab.path)) return true;
+  return await openDoc(tab.path, null, { scroll: tab.scroll });
+}
+async function closeDocTab(tab) {
+  const index = docTabs.indexOf(tab);
+  if (index < 0) return;
+  if (tab.pinned && !confirm('Close this pinned tab?')) return;
+  if (currentPath && key(currentPath) === key(tab.path)) {
+    const next = docTabs[index + 1] || docTabs[index - 1];
+    if (!next) { showToast('Keep at least one document open.'); return; }
+    if (!await activateDocTab(next)) return;
+  }
+  docTabs.splice(docTabs.indexOf(tab), 1); renderDocTabs();
+}
+document.addEventListener('keydown', ev => {
+  if (!ev.ctrlKey || ev.altKey || ev.metaKey || document.querySelector('dialog[open]') || docTabs.length < 2) return;
+  if (ev.key !== 'Tab') return;
+  ev.preventDefault();
+  const ordered = [...docTabs.filter(t => t.pinned), ...docTabs.filter(t => !t.pinned)];
+  const index = ordered.findIndex(t => currentPath && key(t.path) === key(currentPath));
+  activateDocTab(ordered[(index + (ev.shiftKey ? -1 : 1) + ordered.length) % ordered.length]);
+});
 let fileStamp = null;          // version of the open file on disk (auto-reload)
 let srcEditMode = false;       // source editor can be opened after the initial document load
 
@@ -569,6 +625,7 @@ async function openDoc(path, anchor, { fromHistory = false, scroll = null } = {}
   const openType = typeOf(currentPath);
   if (openType) { const h = hiddenTypes(); if (h.has(openType.id)) { h.delete(openType.id); setHiddenTypes(h); buildList(); } }
   if (scroll !== null) content.scrollTop = scroll;
+  rememberDocTab(currentPath, from);
   updateNavButtons();
   alertBlockedCode();
   checkOrigin(currentPath);
