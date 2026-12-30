@@ -1740,6 +1740,92 @@ function renderDatasetExplorer(s, host) {
   host.append(panel);
 }
 
+function renderDataChart(s, host) {
+  const make = csvMake, panel = make('details', 'csv-analysis');
+  panel.append(make('summary', '', 'Data chart'));
+  const body = make('div', 'csv-analysis-body'), controls = make('div', 'csv-analysis-metrics');
+  panel.append(body);
+  const field = (title, input) => { const l = make('label', 'csv-option', title + ' '); l.append(input); controls.append(l); };
+  const kind = make('select', 'csv-btn');
+  for (const value of ['Bar', 'Line', 'Scatter', 'Histogram']) { const o = make('option', '', value); o.value = value; kind.append(o); }
+  const column = (fallback) => {
+    const select = make('select', 'csv-btn');
+    s.head.forEach((name,i) => { const o = make('option', '', name); o.value = i; select.append(o); });
+    select.value = String(Math.min(fallback, s.width-1)); return select;
+  };
+  const x = column(0), y = column(1), aggregation = make('select', 'csv-btn');
+  for (const v of ['None', 'Sum', 'Average', 'Count']) { const o = make('option', '', v); o.value = v; aggregation.append(o); }
+  field('Chart', kind); field('X / category', x); field('Y / value', y); field('Aggregation', aggregation);
+  const status = make('p', 'csv-info'), chart = make('div', 'csv-chart');
+  body.append(controls, status, chart);
+  const ns = 'http://www.w3.org/2000/svg';
+  function draw() {
+    chart.replaceChildren();
+    const type = kind.value, xc = Number(x.value), yc = Number(y.value);
+    if (type === 'Histogram' || type === 'Scatter') aggregation.value = 'None';
+    const agg = aggregation.value;
+    y.disabled = type === 'Histogram' || agg === 'Count';
+    aggregation.disabled = type === 'Histogram' || type === 'Scatter';
+    if (aggregation.disabled) aggregation.value = 'None';
+    const limit = Math.min(s.data.length, 20000), points = [], groups = new Map();
+    let invalid = 0;
+    for (let i = 0; i < limit; i++) {
+      const row = s.data[i], label = (row[xc] || '').trim();
+      const nx = sortValue(label), raw = (row[yc] || '').trim(), ny = sortValue(raw);
+      if (!label || ((type === 'Histogram' || type === 'Scatter') && nx === null) ||
+          (type !== 'Histogram' && agg !== 'Count' && ny === null)) { invalid++; continue; }
+      if (type === 'Histogram' || type === 'Scatter' || agg === 'None') points.push({ label, x: nx, y: type === 'Histogram' ? nx : agg === 'Count' ? 1 : ny });
+      else {
+        const g = groups.get(label) || { label, x: nx, y: 0, count: 0 };
+        g.y += agg === 'Count' ? 1 : ny; g.count++; groups.set(label,g);
+      }
+    }
+    if (groups.size) for (const g of groups.values()) { if (agg === 'Average') g.y /= g.count; points.push(g); }
+    if (type === 'Histogram' && points.length) {
+      const values = points.map(p => p.x), lo = Math.min(...values), hi = Math.max(...values), bins = Array(10).fill(0);
+      for (const n of values) bins[hi === lo ? 0 : Math.min(9, Math.floor((n-lo)/(hi-lo)*10))]++;
+      points.splice(0, points.length, ...bins.map((n,i) => ({ label: (lo+(hi-lo)*i/10).toPrecision(4), x: i, y: n })));
+    }
+    status.textContent = fmt(limit) + ' of ' + fmt(s.data.length) + ' rows scanned · ' + fmt(invalid) +
+      ' rows skipped for missing or invalid values' + (limit < s.data.length ? ' · First 20,000 rows only' : '') +
+      (points.length > 200 ? ' · First 200 points displayed' : '');
+    const shown = points.slice(0,200);
+    if (!shown.length) { chart.append(make('p', 'csv-info', 'No valid values for this selection.')); return; }
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox','0 0 800 360'); svg.setAttribute('role','img');
+    svg.setAttribute('aria-label', type + ' chart of ' + s.head[xc] + (type === 'Histogram' ? '' : ' and ' + s.head[yc]));
+    const add = (tag, attrs, text, parent = svg) => {
+      const el = document.createElementNS(ns,tag);
+      for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v));
+      if (text !== undefined) el.textContent = text; parent.append(el); return el;
+    };
+    const ymin = Math.min(0, ...shown.map(p => p.y)), ymax = Math.max(0, ...shown.map(p => p.y));
+    const sy = v => 300 - (v-ymin)/(ymax-ymin || 1)*270;
+    const xmin = Math.min(...shown.map(p => p.x ?? 0)), xmax = Math.max(...shown.map(p => p.x ?? 0));
+    const sx = (p,i) => type === 'Scatter' ? 65 + (p.x-xmin)/(xmax-xmin || 1)*710 : 65 + (i+.5)*710/shown.length;
+    add('path',{ d:'M65 30 V300 H775', fill:'none', stroke:'#8495aa' });
+    for (let i = 0; i <= 5; i++) {
+      const v = ymin + (ymax-ymin || 1)*i/5, py = sy(v);
+      add('path',{ d:'M65 '+py+' H775', stroke:'#8495aa', opacity:'.25' });
+      add('text',{ x:60,y:py+4,'text-anchor':'end',fill:'currentColor','font-size':11 }, Number(v.toPrecision(4)));
+    }
+    if (type === 'Line') add('polyline',{ points: shown.map((p,i) => sx(p,i)+','+sy(p.y)).join(' '), fill:'none',stroke:'#0284c7','stroke-width':2 });
+    shown.forEach((p,i) => {
+      const px = sx(p,i), py = sy(p.y);
+      const mark = type === 'Bar' || type === 'Histogram'
+        ? add('rect',{ x:px-300/shown.length,y:Math.min(py,sy(0)),width:600/shown.length,height:Math.max(1,Math.abs(py-sy(0))),fill:'#0284c7' })
+        : add('circle',{ x:px,y:py,cx:px,cy:py,r:3.5,fill:'#0284c7' });
+      add('title',{},p.label + ': ' + p.y,mark);
+      if (type !== 'Scatter' && i % Math.max(1,Math.ceil(shown.length/10)) === 0)
+        add('text',{ x:px,y:318,'text-anchor':'middle',fill:'currentColor','font-size':10 },p.label.slice(0,12));
+    });
+    chart.append(svg);
+  }
+  controls.addEventListener('change', draw);
+  panel.addEventListener('toggle', () => { if (panel.open) draw(); });
+  host.append(panel);
+}
+
 function buildCsvView() {
   const s = csvState;
   const make = csvMake;
@@ -1857,7 +1943,7 @@ function buildCsvView() {
   const more = make('button', 'csv-btn csv-more');
   more.type = 'button';
   view.append(bar, sub);
-  if (!s.kind) renderDatasetExplorer(s, view);
+  if (!s.kind) { renderDatasetExplorer(s, view); renderDataChart(s, view); }
   view.append(scroll, more);
   s.dom = { tbody, info, more, search, filterRow, headRow, colsBtn, list, panel };
   csvBuildHead(s);
