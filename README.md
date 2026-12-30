@@ -7,7 +7,7 @@ and logs as data and text, never run.
 
 [![Watch the promo video](docs/promo-poster.png)](docs/promo.mp4)
 
-▶ **[Watch the promo video](docs/promo.mp4)** (MP4, 1080p, 1:16, no sound)
+▶ **[Watch the promo video](docs/promo.mp4)** (MP4, 1080p, 2:39, no sound)
 
 By **Shaimaa Said Soltan** · [MIT License](LICENSE) ([please credit](#please-credit-the-author)) · [shaimaasultan@hotmail.com](mailto:shaimaasultan@hotmail.com) · [github.com/shaimaasultan](https://github.com/shaimaasultan)
 
