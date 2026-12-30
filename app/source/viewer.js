@@ -1206,6 +1206,74 @@ function analyzeCsvGraph(rows, from, to) {
 }
 
 // Draw a bounded, local graph directly from two columns. Labels are inserted as text.
+// Filter directed edges by label and optionally traverse from a node. A visited
+// distance map bounds traversal even when the graph contains cycles.
+function filterCsvGraphRows(rows, options) {
+  const f = options.filter || {}, from = options.from, to = options.to;
+  const label = (r) => f.labelColumn >= 0 ? (r[f.labelColumn] || '').trim() : '';
+  const name = (r, col) => (r[col] || '').trim();
+  const query = (f.node || '').trim().toLocaleLowerCase(), relation = (f.relation || '').trim().toLocaleLowerCase();
+  const valid = rows.filter(r => name(r, from) && name(r, to) && (!relation || label(r).toLocaleLowerCase().includes(relation)));
+  if (!query) return valid;
+  const roots = new Set();
+  for (const r of valid) for (const n of [name(r, from), name(r, to)]) if (n.toLocaleLowerCase().includes(query)) roots.add(n);
+  const adjacency = new Map();
+  const link = (a,b) => { if (!adjacency.has(a)) adjacency.set(a, []); adjacency.get(a).push(b); };
+  for (const r of valid) {
+    const a = name(r, from), b = name(r, to);
+    if (f.direction !== 'incoming') link(a,b);
+    if (f.direction !== 'outgoing') link(b,a);
+  }
+  const depth = Math.max(1, Math.min(10, Number(f.depth) || 1));
+  const distance = new Map([...roots].map(n => [n, 0])), queue = [...roots];
+  for (let i = 0; i < queue.length; i++) {
+    const n = queue[i], d = distance.get(n);
+    if (d >= depth) continue;
+    for (const next of adjacency.get(n) || []) if (!distance.has(next)) { distance.set(next, d + 1); queue.push(next); }
+  }
+  return valid.filter(r => {
+    const a = name(r, from), b = name(r, to), da = distance.get(a), db = distance.get(b);
+    return (f.direction !== 'incoming' && da !== undefined && da < depth) ||
+      (f.direction !== 'outgoing' && db !== undefined && db < depth);
+  });
+}
+
+function csvGraphFilters(s, options, onChange) {
+  const make = csvMake, panel = make('details', 'csv-analysis'), body = make('div', 'csv-analysis-body');
+  panel.append(make('summary', '', 'Graph filters'), body);
+  const controls = make('div', 'csv-analysis-metrics');
+  const initial = () => ({ node: '', relation: '', direction: 'both', depth: 1, labelColumn: -1 });
+  if (!options.filter) options.filter = initial();
+  const f = options.filter;
+  const field = (title, el) => { const label = make('label', 'csv-option', title + ' '); label.append(el); controls.append(label); };
+  const node = make('input', 'csv-search'); node.type = 'search'; node.placeholder = 'Node name'; node.value = f.node;
+  const relation = make('input', 'csv-search'); relation.type = 'search'; relation.placeholder = 'Relationship'; relation.value = f.relation;
+  const column = make('select', 'csv-btn');
+  const none = make('option', '', 'No label column'); none.value = '-1'; column.append(none);
+  s.head.forEach((name,i) => { const o = make('option', '', name); o.value = i; column.append(o); });
+  column.value = String(f.labelColumn);
+  const direction = make('select', 'csv-btn');
+  for (const [v,t] of [['both','Both'],['outgoing','Outgoing'],['incoming','Incoming']]) {
+    const o = make('option', '', t); o.value = v; direction.append(o);
+  }
+  direction.value = f.direction;
+  const depth = make('input', 'csv-btn'); depth.type = 'number'; depth.min = 1; depth.max = 10; depth.value = f.depth;
+  field('Node', node); field('Label column', column); field('Label contains', relation); field('Direction', direction); field('Depth', depth);
+  const apply = () => {
+    Object.assign(f, { node: node.value, relation: relation.value, labelColumn: Number(column.value),
+      direction: direction.value, depth: Math.max(1, Math.min(10, Math.floor(Number(depth.value) || 1))) });
+    onChange();
+  };
+  const applyBtn = make('button', 'csv-btn', 'Apply'); applyBtn.type = 'button'; applyBtn.addEventListener('click', apply);
+  const reset = make('button', 'csv-btn', 'Reset'); reset.type = 'button';
+  reset.addEventListener('click', () => {
+    Object.assign(f, initial()); node.value = relation.value = ''; column.value = '-1'; direction.value = 'both'; depth.value = 1; onChange();
+  });
+  controls.append(applyBtn, reset);
+  body.append(controls, make('p', 'csv-info', 'Node matches are case insensitive. Depth follows the selected direction from matching nodes. Leave Node empty to include all connections.'));
+  return panel;
+}
+
 function renderCsvGraph(s) {
   const make = csvMake, options = csvGraphOptions;
   if (options.layout === 'network') { renderCsvNetwork(s); return; }
@@ -1230,6 +1298,10 @@ function renderCsvGraph(s) {
     wrap.append(select); bar.append(wrap);
   };
   let page = 0, selectedFinding = null, analysis = null;
+  let graphRows = filterCsvGraphRows(s.data, options);
+  const filters = csvGraphFilters(s, options, () => {
+    graphRows = filterCsvGraphRows(s.data, options); page = 0; updateAnalysis(); draw();
+  });
   choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
   bar.append(search);
   const analysisPanel = make('details', 'csv-analysis');
@@ -1238,7 +1310,7 @@ function renderCsvGraph(s) {
   analysisPanel.append(summary, analysisBody);
   function updateAnalysis() {
     selectedFinding = null;
-    analysis = analyzeCsvGraph(s.data, options.from, options.to);
+    analysis = analyzeCsvGraph(graphRows, options.from, options.to);
     analysisBody.replaceChildren();
     const a = analysis;
     const metrics = make('div', 'csv-analysis-metrics');
@@ -1280,7 +1352,7 @@ function renderCsvGraph(s) {
   function draw() {
     const query = search.value.trim().toLocaleLowerCase(), groups = new Map();
     let count = 0, empty = 0;
-    for (const row of s.data) {
+    for (const row of graphRows) {
       const from = (row[options.from] || '').trim(), to = (row[options.to] || '').trim();
       const label = options.label < 0 ? '' : (row[options.label] || '').trim();
       if (!from || !to) { empty++; continue; }
@@ -1292,7 +1364,7 @@ function renderCsvGraph(s) {
     }
     const sources = [...groups.entries()], size = 15, pages = Math.max(1, Math.ceil(sources.length / size));
     page = Math.max(0, Math.min(page, pages - 1));
-    info.textContent = plural(sources.length, 'source') + ' · ' + plural(count, 'connection row') +
+    info.textContent = plural(sources.length, 'source') + ' · ' + plural(count, 'connection row') + ' of ' + fmt(s.data.length) + ' total rows' +
       (empty ? ' · ' + fmt(empty) + ' rows with empty endpoints' : '');
     pageInfo.textContent = 'Page ' + (page + 1) + ' of ' + pages;
     previous.disabled = page === 0; next.disabled = page + 1 >= pages;
@@ -1323,8 +1395,10 @@ function renderCsvGraph(s) {
   }
   search.addEventListener('input', () => { page = 0; draw(); });
   const refreshAnalysis = () => { updateAnalysis(); draw(); };
-  bar.querySelectorAll('select').forEach(select => select.addEventListener('change', refreshAnalysis));
-  view.append(bar, analysisPanel, info, pager, list); (s.host || output).replaceChildren(view); refreshAnalysis();
+  bar.querySelectorAll('select').forEach(select => select.addEventListener('change', () => {
+    graphRows = filterCsvGraphRows(s.data, options); refreshAnalysis();
+  }));
+  view.append(bar, filters, analysisPanel, info, pager, list); (s.host || output).replaceChildren(view); refreshAnalysis();
 }
 
 function renderCsvNetwork(s) {
@@ -1338,6 +1412,7 @@ function renderCsvNetwork(s) {
     button('▤ Connections', () => { options.layout = 'connections'; renderCsvGraph(s); }),
     button('◇ Network', () => {}, true));
   const info = make('p', 'csv-info');
+  const filters = csvGraphFilters(s, options, () => load());
   const surface = make('div', 'csv-network');
   const canvas = make('canvas', 'csv-network-canvas');
   canvas.setAttribute('aria-label', 'Interactive network graph. Use the node search and controls to explore.');
@@ -1578,7 +1653,8 @@ function renderCsvNetwork(s) {
   function load() {
     cancelAnimationFrame(frame);
     const map = new Map(); edges = []; let omitted = 0;
-    for (const row of s.data) {
+    const filtered = filterCsvGraphRows(s.data, options);
+    for (const row of filtered) {
       const a = (row[options.from] || '').trim(), b = (row[options.to] || '').trim();
       if (!a || !b || edges.length >= 1500 || map.size + Number(!map.has(a)) + Number(!map.has(b) && a !== b) > 400) { omitted++; continue; }
       for (const name of [a,b]) if (!map.has(name)) map.set(name, { name });
@@ -1587,10 +1663,11 @@ function renderCsvNetwork(s) {
     nodes = [...map.values()]; selected = null; matches.replaceChildren(); search.value = ''; arrange();
     info.textContent = plural(nodes.length, 'node') + ' · ' + plural(edges.length, 'edge') +
       (omitted ? ' · ' + fmt(omitted) + ' rows omitted (empty endpoints or limit)' : '') +
+      ' · ' + fmt(filtered.length) + ' filtered rows of ' + fmt(s.data.length) +
       ' · Limit 400 nodes and 1,500 edges. Drag to pan or move nodes. Scroll to zoom.';
     select(null); resize();
   }
-  view.append(bar, info, surface); (s.host || output).replaceChildren(view);
+  view.append(bar, filters, info, surface); (s.host || output).replaceChildren(view);
   const observer = new ResizeObserver(() => { if (!view.isConnected) { observer.disconnect(); cancelAnimationFrame(frame); return; } resize(); });
   observer.observe(canvas); load();
 }
