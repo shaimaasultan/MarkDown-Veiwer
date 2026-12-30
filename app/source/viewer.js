@@ -1361,15 +1361,87 @@ function renderCsvNetwork(s) {
     wrap.append(select); bar.append(wrap);
   };
   choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
+  const layoutLabel = make('label', 'csv-option', 'Layout ');
+  const layoutSelect = make('select', 'csv-btn');
+  for (const [value, label] of [['hierarchical', 'Hierarchical'], ['circular', 'Circular'], ['radial', 'Radial'], ['network', 'Network']]) {
+    const option = make('option', '', label); option.value = value; layoutSelect.append(option);
+  }
+  layoutSelect.value = options.arrangement || 'hierarchical';
+  layoutSelect.addEventListener('change', () => { options.arrangement = layoutSelect.value; arrange(); fit(); });
+  layoutLabel.append(layoutSelect); bar.append(layoutLabel);
   bar.append(button('Fit', fit), button('−', () => zoomAt(.8, width / 2, height / 2)),
     button('+', () => zoomAt(1.25, width / 2, height / 2)),
-    button('Rearrange', () => { seed(); fit(); animate(); }));
+    button('Rearrange', () => { arrange(); fit(); }));
   const zoomText = make('span', 'csv-info'); bar.append(zoomText);
   function seed() {
     const radius = Math.max(90, Math.sqrt(nodes.length) * 24);
     nodes.forEach((n, i) => {
       const angle = i * 2.3999632297, r = radius * Math.sqrt((i + 1) / nodes.length);
       n.x = Math.cos(angle) * r; n.y = Math.sin(angle) * r; n.vx = n.vy = 0;
+    });
+  }
+  // Stable ordering makes the same data produce the same layout on each opening.
+  function arrange() {
+    cancelAnimationFrame(frame);
+    if (!nodes.length) return;
+    const layout = options.arrangement || 'hierarchical';
+    seed();
+    if (layout === 'network') { animate(); return; }
+    const adjacency = new Map(nodes.map(n => [n, new Set()]));
+    const outgoing = new Map(nodes.map(n => [n, new Set()]));
+    const incoming = new Map(nodes.map(n => [n, new Set()]));
+    for (const e of edges) {
+      adjacency.get(e.a).add(e.b); adjacency.get(e.b).add(e.a);
+      outgoing.get(e.a).add(e.b); incoming.get(e.b).add(e.a);
+    }
+    const visited = new Set(), components = [];
+    for (const root of nodes) {
+      if (visited.has(root)) continue;
+      const group = [root]; visited.add(root);
+      for (let i = 0; i < group.length; i++) for (const n of adjacency.get(group[i])) {
+        if (!visited.has(n)) { visited.add(n); group.push(n); }
+      }
+      components.push(group);
+    }
+    const cellSizes = [];
+    for (const group of components) {
+      const root = group.reduce((best, n) => adjacency.get(n).size > adjacency.get(best).size ? n : best);
+      const depth = new Map(), queue = [];
+      const add = n => { if (!depth.has(n)) { depth.set(n, 0); queue.push(n); } };
+      if (layout === 'hierarchical') {
+        for (const n of group) if (![...incoming.get(n)].some(p => p !== n)) add(n);
+        if (!queue.length) add(root);
+      } else add(root);
+      for (let i = 0; i < queue.length; i++) {
+        const n = queue[i], next = layout === 'hierarchical' ? outgoing.get(n) : adjacency.get(n);
+        for (const m of next) if (!depth.has(m)) { depth.set(m, depth.get(n) + 1); queue.push(m); }
+      }
+      for (const n of group) if (!depth.has(n)) depth.set(n, 0);
+      const layers = [];
+      for (const n of group) { const d = depth.get(n); (layers[d] || (layers[d] = [])).push(n); }
+      if (layout === 'circular') {
+        const radius = group.length === 1 ? 0 : Math.max(55, group.length * 9);
+        group.forEach((n,i) => { const angle = 2 * Math.PI * i / group.length - Math.PI/2; n.x = radius * Math.cos(angle); n.y = radius * Math.sin(angle); });
+      } else if (layout === 'radial') {
+        layers.forEach((layer,d) => {
+          const radius = d ? Math.max(d * 75, layer.length * 11) : 0;
+          layer.forEach((n,i) => { const angle = 2 * Math.PI * i / layer.length - Math.PI/2; n.x = radius * Math.cos(angle); n.y = radius * Math.sin(angle); });
+        });
+      } else {
+        layers.forEach((layer,d) => layer.forEach((n,i) => { n.x = (i - (layer.length-1)/2) * 85; n.y = d * 75; }));
+      }
+      const xs = group.map(n => n.x), ys = group.map(n => n.y);
+      const minX = Math.min(...xs), minY = Math.min(...ys);
+      cellSizes.push([Math.max(...xs)-minX+80, Math.max(...ys)-minY+80]);
+      group.forEach(n => { n.x -= minX - 40; n.y -= minY - 40; });
+    }
+    const columns = Math.ceil(Math.sqrt(components.length));
+    const widths = Array(columns).fill(0), heights = Array(Math.ceil(components.length / columns)).fill(0);
+    cellSizes.forEach(([w,h],i) => { widths[i%columns] = Math.max(widths[i%columns], w); heights[Math.floor(i/columns)] = Math.max(heights[Math.floor(i/columns)], h); });
+    components.forEach((group,i) => {
+      const x = widths.slice(0,i%columns).reduce((a,b) => a+b+30,0);
+      const y = heights.slice(0,Math.floor(i/columns)).reduce((a,b) => a+b+30,0);
+      group.forEach(n => { n.x += x; n.y += y; });
     });
   }
   function fit() {
@@ -1414,7 +1486,7 @@ function renderCsvNetwork(s) {
       ctx.globalAlpha = active ? 1 : .25;
       ctx.fillStyle = n === selected ? '#ea580c' : neighbors.has(n) ? '#0d9488' : '#0284c7';
       ctx.beginPath(); ctx.arc(n.x, n.y, n === selected ? 9 : 6, 0, Math.PI * 2); ctx.fill();
-      if (scale > .55 && (nodes.length < 65 || selected === n || neighbors.has(n) || scale > 1.6)) {
+      if ((scale > .55 && nodes.length < 65) || selected === n || neighbors.has(n) || scale > 1.6) {
         ctx.font = '12px Segoe UI'; ctx.fillStyle = getComputedStyle(canvas).color || '#334155';
         ctx.fillText(n.name.length > 35 ? n.name.slice(0, 34) + '…' : n.name, n.x + 10, n.y + 4);
       }
@@ -1512,11 +1584,11 @@ function renderCsvNetwork(s) {
       for (const name of [a,b]) if (!map.has(name)) map.set(name, { name });
       edges.push({ a: map.get(a), b: map.get(b), label: options.label < 0 ? '' : (row[options.label] || '').trim() });
     }
-    nodes = [...map.values()]; selected = null; matches.replaceChildren(); search.value = ''; seed();
+    nodes = [...map.values()]; selected = null; matches.replaceChildren(); search.value = ''; arrange();
     info.textContent = plural(nodes.length, 'node') + ' · ' + plural(edges.length, 'edge') +
       (omitted ? ' · ' + fmt(omitted) + ' rows omitted (empty endpoints or limit)' : '') +
       ' · Limit 400 nodes and 1,500 edges. Drag to pan or move nodes. Scroll to zoom.';
-    select(null); resize(); animate();
+    select(null); resize();
   }
   view.append(bar, info, surface); (s.host || output).replaceChildren(view);
   const observer = new ResizeObserver(() => { if (!view.isConnected) { observer.disconnect(); cancelAnimationFrame(frame); return; } resize(); });
