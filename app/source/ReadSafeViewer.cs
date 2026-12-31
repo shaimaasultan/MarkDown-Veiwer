@@ -278,7 +278,7 @@ static class Program
         {
             if (windows.Count >= MaxWindows) { form.Dispose(); BringToFront(); return; }
             windows.Add(form);
-            form.FormClosed += (s, e) => { windows.Remove(form); if (windows.Count == 0) ExitThread(); };
+            form.FormClosed += (s, e) => { windows.Remove(form); if (windows.Count == 0) { LocalSpeech.Shutdown(); ExitThread(); } };
             form.Show();
             form.Activate();
         }
@@ -1570,6 +1570,16 @@ static class Program
             // Set only by the viewer's own script (see PageHeader); passed on as the fixed value or not at all.
             bool fromPage = false;
             try { fromPage = e.Request.Headers.Contains(PageHeader) && e.Request.Headers.GetHeader(PageHeader) == "page"; } catch { }
+            // Handle speech directly on the WebView UI thread. Only the viewer's own fetch
+            // requests can carry PageHeader; document resources cannot invoke speech.
+            if (fromPage && u.AbsolutePath == "/" + Token + "/speech")
+            {
+                string result = LocalSpeech.Request(n => HistoryQuery(u.Query, n));
+                byte[] data = Encoding.UTF8.GetBytes(result);
+                e.Response = env.CreateWebResourceResponse(new MemoryStream(data), 200, "OK",
+                    "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff");
+                return;
+            }
             // Reopening is an explicit page action. Create a fresh scope rather than extending this window's boundary.
             if (fromPage && u.AbsolutePath == "/" + Token + "/history-open")
             {

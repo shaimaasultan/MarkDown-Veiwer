@@ -81,6 +81,7 @@
     }
     .btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--border); }
     input[type=file] { display: none; }
+    .speech-current { outline: 2px solid #d69b24; background-color: #e7b34033; }
     .toolbar-group { display: flex; flex: 0 1 auto; align-items: center; gap: .45rem; flex-wrap: wrap; max-width: 100%; padding: .1rem .65rem; border-inline-end: 1px solid var(--border); }
     .toolbar-group:last-child { border-inline-end: 0; }
     #docTabs:not([hidden]) { display: flex; flex-wrap: nowrap; gap: .35rem; align-items: center; overflow-x: auto; padding: .45rem .8rem; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -1100,6 +1101,7 @@
         <button id="typeMenuBtn" class="btn secondary" aria-haspopup="true" aria-expanded="false" aria-controls="folderTypeCounts">☷ View File types ▾</button>
         <div id="folderTypeCounts" class="menu type-filter-menu" role="group" aria-label="Filter files by type" hidden></div>
       </div>
+      <button id="readAloudBtn" class="btn secondary" type="button" disabled>🔊 Read aloud</button>
       <button id="findBtn" class="btn secondary" disabled title="Find in document (Ctrl+F)">🔎 Find</button>
       <button id="picBtn" class="btn secondary" aria-pressed="true">🙈 Hide pictures</button>
       <button id="sizeDown" class="btn secondary icon" aria-label="Smaller text">A−</button>
@@ -1468,6 +1470,16 @@
       <ul id="fileList"></ul>
     </aside>
     <section id="content">
+      <section id="speechPanel" hidden aria-label="Read aloud controls" class="csv-bar">
+        <button id="speechPlay" class="btn secondary" type="button">▶ Play</button>
+        <button id="speechPause" class="btn secondary" type="button">Ⅱ Pause</button>
+        <button id="speechStop" class="btn secondary" type="button">■ Stop</button>
+        <button id="speechPrev" class="btn secondary" type="button">← Previous</button>
+        <button id="speechNext" class="btn secondary" type="button">Next →</button>
+        <label>Voice <select id="speechVoice"></select></label>
+        <label>Speed <select id="speechRate"></select></label>
+        <span id="speechStatus" role="status"></span>
+      </section>
       <div id="docTabs" role="group" aria-label="Open document tabs" hidden></div>
       <div id="findBar" role="search" hidden>
         <input id="findInput" type="search" placeholder="Find in document…" aria-label="Find in document" autocomplete="off" spellcheck="false">

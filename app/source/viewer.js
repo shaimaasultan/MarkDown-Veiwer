@@ -612,6 +612,7 @@ async function openDoc(path, anchor, { fromHistory = false, scroll = null } = {}
   try { entry = MEDIA_FILE.test(path) && !MD_RE.test(path) ? mediaEntry(path) : /\.(xlsx|pdf|eml)$/i.test(path) ? await readBinaryDoc(path) : await readDoc(path); }
   catch (e) { alert(e.message); return false; }
   if (!fromHistory && from && key(from.path) !== key(entry.path)) { navBack.push(from); navFwd.length = 0; }
+  stopReadAloud(true);
   currentPath = entry.path;
   if (pdfSession && !/\.pdf$/i.test(currentPath)) {
     pdfSession.cancelled = true; pdfSession.task?.destroy().catch(() => {}); pdfSession = null;
@@ -790,6 +791,7 @@ setInterval(async () => {
 
 // Renders currentSource (the file as read, or as edited by Find & Replace).
 function renderDoc({ anchor = null, keepScroll = false } = {}) {
+  updateReadAloudAvailability();
   const scroll = content.scrollTop;
   if (isSpecialDoc(currentPath)) {
     // Not Markdown (a table, JSON, XML, Excel, a notebook, code or text): no source view to map; only a
@@ -3159,6 +3161,7 @@ async function renderPdfDocument() {
     session.task = pdfOpenTask(bytes);
     doc = await session.task.promise;
     if (session.cancelled || !view.isConnected) return;
+    session.speechDoc = doc; session.showSpeechPage = showPage;
     pageNo.max = String(doc.numPages);
     if (goTo?.query) query.value = goTo.query;
     showPage(Math.min(goTo?.page || 1, doc.numPages));
@@ -10667,3 +10670,118 @@ if (!APP) {
     try { localStorage.setItem('mdv-standalone-note', 'hidden'); } catch {}
   });
 }
+
+/* Desktop speech uses the private native adapter, never browser speech services. */
+const speechEl = id => document.getElementById('speech' + id);
+const speechSession = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+let speechRun = 0, speechIndex = 0, speechParts = [], speechState = 'idle', speechMark = null, speechTimer;
+const speechApi = async (action, values = {}) => {
+  const r = await apiFetch('speech?' + new URLSearchParams({ action, session: speechSession, ...values }));
+  if (!r.ok) throw new Error('Desktop speech request failed (' + r.status + '). Rebuild and reinstall ReadSafe Viewer.');
+  const data = await r.json(); if (data.ok === false) throw new Error(data.error || 'Desktop speech unavailable.');
+  return data;
+};
+function updateReadAloudAvailability() {
+  const id = typeOf(currentPath)?.id;
+  document.getElementById('readAloudBtn').disabled = !APP || !['md','text','eml','pdf'].includes(id);
+}
+function stopReadAloud(hide = false) {
+  ++speechRun; clearTimeout(speechTimer); speechState = 'idle'; speechParts = []; speechIndex = 0;
+  speechMark?.classList.remove('speech-current'); speechMark = null;
+  if (APP) speechApi('stop').catch(() => {});
+  if (hide) document.getElementById('speechPanel').hidden = true;
+  speechEl('Status').textContent = 'Stopped.';
+}
+function cleanSpeech(s) {
+  return s.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+}
+async function collectSpeech() {
+  const parts = [], add = (text, node, page = null) => {
+    const clean = cleanSpeech(text || '');
+    for (let i = 0; i < clean.length && parts.length < 2000; i += 1200)
+      parts.push({ text: clean.slice(i, i + 1200), node, page });
+  };
+  if (typeOf(currentPath)?.id === 'pdf') {
+    const doc = pdfSession?.speechDoc;
+    if (!doc) return parts;
+    for (let i = 1; i <= Math.min(doc.numPages, 300) && parts.length < 2000; i++) {
+      const page = await doc.getPage(i); add(await pdfPageText(page), null, i);
+    }
+    return parts;
+  }
+  if (typeOf(currentPath)?.id === 'email' || typeOf(currentPath)?.id === 'eml') {
+    add(output.querySelector('.email-body-text')?.textContent, output.querySelector('.email-body-text')); return parts;
+  }
+  const blocks = [...output.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')];
+  if (typeOf(currentPath)?.id === 'text') {
+    for (const line of (currentSource || '').split(/\n\s*\n/)) add(line, null);
+  } else for (const node of blocks) {
+    if (node.closest('pre, code, [hidden], script, style') || node.querySelector('p, li')) continue;
+    const clone = node.cloneNode(true);
+    clone.querySelectorAll('pre,code,script,style,[hidden],.hidden-char').forEach(n => n.remove());
+    add(clone.textContent, node);
+  }
+  return parts;
+}
+async function playSpeech(index, resume = false) {
+  clearTimeout(speechTimer); const run = ++speechRun;
+  try {
+    if (!speechParts.length) {
+      speechEl('Status').textContent = 'Preparing text…';
+      const parts = await collectSpeech(); if (run !== speechRun) return;
+      speechParts = parts;
+      if (!parts.length) { speechEl('Status').textContent = 'No readable text found.'; return; }
+      const node = window.getSelection()?.anchorNode;
+      if (node) { const at = parts.findIndex(p => p.node?.contains(node)); if (at >= 0) index = at; }
+    }
+    if (index < 0 || index >= speechParts.length) { stopReadAloud(); return; }
+    speechIndex = index;
+    speechMark?.classList.remove('speech-current'); speechMark = speechParts[index].node;
+    if (speechMark) { speechMark.classList.add('speech-current'); speechMark.scrollIntoView({ block: 'nearest' }); }
+    if (speechParts[index].page) pdfSession?.showSpeechPage?.(speechParts[index].page);
+    if (resume) await speechApi('resume');
+    else await speechApi('play', { voice: speechEl('Voice').value, rate: speechEl('Rate').value, text: speechParts[index].text });
+    if (run !== speechRun) { speechApi('stop').catch(() => {}); return; }
+    speechState = 'playing'; speechEl('Status').textContent = 'Reading ' + (index + 1) + ' / ' + speechParts.length;
+    const poll = async () => {
+      if (run !== speechRun || speechState !== 'playing') return;
+      try {
+        const result = await speechApi('state'); if (run !== speechRun) return;
+        if (result.done) { if (index + 1 < speechParts.length) await playSpeech(index + 1); else stopReadAloud(); }
+        else speechTimer = setTimeout(poll, 350);
+      } catch (e) { stopReadAloud(); speechEl('Status').textContent = e.message; }
+    };
+    speechTimer = setTimeout(poll, 350);
+  } catch (e) { speechState = 'idle'; speechEl('Status').textContent = e.message; }
+}
+document.getElementById('readAloudBtn').addEventListener('click', async () => {
+  const panel = document.getElementById('speechPanel'); panel.hidden = !panel.hidden;
+  if (panel.hidden) { stopReadAloud(); return; }
+  try {
+    const data = await speechApi('voices'), voices = data.voices || [], select = speechEl('Voice');
+    select.replaceChildren();
+    for (const v of voices) select.append(new Option(v.name + ' · ' + v.culture, v.name));
+    const lang = /[\u0600-\u06ff]/.test(currentSource || '') ? 'ar' : 'en';
+    const match = voices.find(v => v.culture.toLowerCase().startsWith(lang));
+    if (match) select.value = match.name;
+    speechEl('Play').disabled = !voices.length;
+    speechEl('Status').textContent = !voices.length ? 'No desktop voice installed. Add a voice in Windows Settings → Time & language → Speech.' :
+      !match ? 'No matching voice found. Select a voice or add one in Windows Speech settings.' : 'Ready. Select text to start at its paragraph.';
+  } catch (e) { speechEl('Status').textContent = e.message; }
+});
+for (let r = -5; r <= 5; r++) speechEl('Rate').append(new Option(r === 0 ? 'Normal' : (r > 0 ? '+' : '') + r, String(r), r === 0, r === 0));
+speechEl('Play').addEventListener('click', async () => {
+  if (speechState === 'paused') { await playSpeech(speechIndex, true); }
+  else { if (speechState === 'playing') stopReadAloud(); await playSpeech(speechIndex); }
+});
+speechEl('Pause').addEventListener('click', async () => {
+  if (speechState !== 'playing') return;
+  clearTimeout(speechTimer); ++speechRun; speechState = 'paused';
+  try { await speechApi('pause'); speechEl('Status').textContent = 'Paused.'; }
+  catch (e) { speechEl('Status').textContent = e.message; }
+});
+speechEl('Stop').addEventListener('click', () => stopReadAloud());
+speechEl('Prev').addEventListener('click', () => { if (speechParts.length) playSpeech(Math.max(0, speechIndex - 1)); });
+speechEl('Next').addEventListener('click', () => { if (speechParts.length) playSpeech(Math.min(speechParts.length - 1, speechIndex + 1)); });
+window.addEventListener('pagehide', () => stopReadAloud(true));

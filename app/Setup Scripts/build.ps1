@@ -130,6 +130,8 @@ $($pins -join "`r`n")
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:x64',
              "/out:$(Join-Path $dist $exeName)", "/win32icon:$ico",
              '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Core.dll', '/r:Microsoft.CSharp.dll',
+             "/r:$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll",
+             (Join-Path $here 'source\LocalSpeech.cs'),
              '/r:System.Management.dll',
              "/r:$(Join-Path $wv2 'Microsoft.Web.WebView2.Core.dll')",
              "/r:$(Join-Path $wv2 'Microsoft.Web.WebView2.WinForms.dll')",
