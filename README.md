@@ -7,9 +7,9 @@ and logs as data and text, never run.
 
 [![Watch the promo video](docs/promo-poster.png)](docs/promo.mp4)
 
-▶ **[Watch the promo video](docs/promo.mp4)** (MP4, 1080p, 4:57, with English narration)
+▶ **[Watch the promo video](docs/promo.mp4)** (MP4, 1080p, 5:22, with English narration)
 
-Parts: 0:07 read anything · 0:37 every kind of file, including PDF and email · 1:41 explore your data · 2:15 the whole folder · 2:42 compare · 3:02 tidy up and share · 3:34 pick up where you left off · 4:04 safe by design
+Parts: 0:07 read anything, including read aloud · 0:46 every kind of file, including PDF and email · 1:51 explore your data · 2:25 the whole folder, including the code map · 3:07 compare · 3:28 tidy up and share · 3:59 pick up where you left off · 4:29 safe by design
 
 By **Shaimaa Said Soltan** · [MIT License](LICENSE) ([please credit](#please-credit-the-author)) · [shaimaasultan@hotmail.com](mailto:shaimaasultan@hotmail.com) · [github.com/shaimaasultan](https://github.com/shaimaasultan)
 
