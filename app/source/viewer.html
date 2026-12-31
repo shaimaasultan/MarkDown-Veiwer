@@ -663,6 +663,7 @@
     .csv-analysis-metrics { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
     .csv-profile-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .65rem; }
     .csv-profile-card { display: flex; flex-direction: column; gap: .3rem; padding: .75rem; border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }
+    .csv-profile-card .csv-info { white-space: normal; margin-inline-end: 0; }
     .csv-profile-bars { display: flex; align-items: end; gap: 3px; height: 38px; }
     .csv-profile-bars span { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; }
     .csv-profile-value { font-size: .85em; overflow-wrap: anywhere; }
@@ -678,6 +679,36 @@
     #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
     #crossRefDlg, #recentDlg, #securityDashDlg, #workspaceDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #crossRefDlg::backdrop, #recentDlg::backdrop, #securityDashDlg::backdrop, #workspaceDlg::backdrop { background: rgba(0,0,0,.45); }
+    /* ---- Email inbox ---- */
+    #mailInboxBtn[hidden] { display: none; }
+    #mailInboxDlg { width: min(1500px, calc(100vw - 2rem)); height: 88vh; max-width: none; max-height: none; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #mailInboxDlg[open] { display: flex; flex-direction: column; gap: .6rem; }
+    #mailInboxDlg::backdrop { background: rgba(0,0,0,.45); }
+    #mailInboxDlg h2, #mailInboxDlg p { margin: 0; }
+    #mailInboxTitle { margin-inline-end: auto !important; }
+    .mail-panes { display: grid; grid-template-columns: minmax(0,3fr) minmax(0,2fr); flex: 1; min-height: 0; gap: .8rem; }
+    .mail-list, #mailInboxPreview { min-width: 0; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+    #mailInboxPreview { display: flex; flex-direction: column; gap: .6rem; padding: .9rem; overflow-wrap: anywhere; }
+    #mailInboxPreview > * { flex: none; }
+    #mailInboxPreview h3 { margin: 0; }
+    #mailInboxPreview details p { margin-top: .5rem; }
+    #mailInboxPreview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .mail-list table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+    .mail-list th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--panel); text-align: start; }
+    .mail-list th button { width: 100%; padding: .5rem .6rem; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: start; white-space: nowrap; cursor: pointer; }
+    .mail-list th[aria-sort="ascending"] button::after { content: ' ▲'; color: var(--accent); }
+    .mail-list th[aria-sort="descending"] button::after { content: ' ▼'; color: var(--accent); }
+    .mail-list td { padding: .45rem .6rem; border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+    .mail-list tbody tr { cursor: pointer; }
+    .mail-list tbody tr:hover, .mail-list tbody tr.on { background: var(--active); }
+    .mail-list tbody tr.on { box-shadow: inset 3px 0 0 var(--accent); }
+    .mail-list small { display: block; }
+    .mail-list > p { padding: .8rem; color: var(--muted); }
+    .mail-subject { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+    .mail-warn { color: var(--bad); font-weight: 600; white-space: nowrap; }
+    .mail-quiet { color: var(--muted); }
+    .mail-text { margin: 0; padding: .75rem; border: 1px solid var(--border); border-radius: 7px; white-space: pre-wrap; font: inherit; }
+    @media (max-width: 900px) { .mail-panes { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) minmax(0,1fr); } }
     #crossRefQuery { flex: 1; min-width: 10rem; }
     #splitReadDlg { width: min(1500px, calc(100vw - 2rem)); height: 88vh; max-width: none; max-height: none; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #splitReadDlg[open] { display: flex; flex-direction: column; gap: .6rem; }
@@ -835,13 +866,18 @@
     .fcd-status-list { display: grid; gap: .38rem; }
     .fcd-status-row { display: grid; grid-template-columns: 7rem minmax(35px, 1fr) 3rem; gap: .5rem; align-items: center; font-size: .78rem; }
     .fcd-status-track { height: .45rem; border-radius: 1rem; overflow: hidden; background: var(--bg); }
-    .fcd-status-bar { height: 100%; min-width: 0; background: var(--accent); }
-    .fcd-status-row[data-status="added"] .fcd-status-bar, .fcd-pill.added { background: var(--ok-bg); color: var(--ok); }
-    .fcd-status-row[data-status="removed"] .fcd-status-bar, .fcd-pill.removed { background: var(--bad-bg); color: var(--bad); }
-    .fcd-status-row[data-status="modified"] .fcd-status-bar, .fcd-pill.modified { background: var(--warn-bg); color: var(--warn); }
-    .fcd-status-row[data-status="renamed"] .fcd-status-bar, .fcd-pill.renamed { background: var(--active); color: var(--accent); }
-    .fcd-status-row[data-status="unchanged"] .fcd-status-bar, .fcd-pill.unchanged { background: var(--ok); }
-    .fcd-status-row[data-status="error"] .fcd-status-bar, .fcd-pill.error { background: var(--bad-bg); color: var(--bad); }
+    .fcd-status-bar { display: block; height: 100%; min-width: 0; background: var(--accent); }
+    .fcd-status-row[data-status="added"] .fcd-status-bar { background: var(--ok); }
+    .fcd-pill.added { background: var(--ok-bg); color: var(--ok); }
+    .fcd-status-row[data-status="removed"] .fcd-status-bar { background: var(--bad); }
+    .fcd-pill.removed { background: var(--bad-bg); color: var(--bad); }
+    .fcd-status-row[data-status="modified"] .fcd-status-bar { background: var(--warn); }
+    .fcd-pill.modified { background: var(--warn-bg); color: var(--warn); }
+    .fcd-pill.renamed { background: var(--active); color: var(--accent); }
+    .fcd-status-row[data-status="unchanged"] .fcd-status-bar { background: var(--muted); }
+    .fcd-pill.unchanged { background: var(--ok); }
+    .fcd-status-row[data-status="error"] .fcd-status-bar { background: var(--bad); }
+    .fcd-pill.error { background: var(--bad-bg); color: var(--bad); }
     .fcd-table-scroll { max-width: 100%; overflow: auto; }
     #fcdTypesTable, #fcdInventory { width: 100%; border-collapse: collapse; font-size: .76rem; }
     #fcdTypesTable th, #fcdTypesTable td, #fcdInventory th, #fcdInventory td { border-bottom: 1px solid var(--border); padding: .38rem .5rem; text-align: left; white-space: nowrap; }
@@ -1049,6 +1085,7 @@
         <button id="dependencyMapBtn" class="btn secondary" type="button">◇ Folder map</button>
         <button id="crossRefBtn" class="btn secondary" type="button">⌕ Cross-file references</button>
         <button id="securityDashBtn" class="btn secondary" type="button">🛡 Security dashboard</button>
+        <button id="mailInboxBtn" class="btn secondary" type="button" title="Review the emails in this folder" hidden>✉ Email inbox</button>
         <div id="compareMenu" class="menu" role="menu" hidden>
           <div class="menu-label">Compare versions</div>
           <button id="cmpBtn" type="button" role="menuitem" disabled title="Compare two supported text files side by side">📄 Compare files<span>Review differences and file characteristics side by side</span></button>
@@ -1224,7 +1261,7 @@
   </dialog>
   <dialog id="securityDashDlg" aria-labelledby="securityDashTitle">
     <h2 id="securityDashTitle">Folder security dashboard</h2>
-    <p>Review supported text files using the viewer’s content checks. Files stay local and are never executed. This scan does not certify files as safe.</p>
+    <p>Review text files, PDFs and emails using the viewer’s content checks. Files stay local and are never executed. This scan does not certify files as safe.</p>
     <div class="csv-bar">
       <button id="securityDashScan" class="csv-btn" type="button">Scan folder</button>
       <button id="securityDashCancel" class="csv-btn" type="button" disabled>Cancel scan</button>
@@ -1233,9 +1270,34 @@
     <p id="securityDashStatus" role="status"></p>
     <div id="securityDashResults" class="csv-connections"></div>
   </dialog>
+  <dialog id="mailInboxDlg" aria-labelledby="mailInboxTitle">
+    <div class="csv-bar">
+      <h2 id="mailInboxTitle">Email inbox</h2>
+      <button id="mailInboxScan" class="csv-btn" type="button">Refresh</button>
+      <button id="mailInboxCancel" class="csv-btn" type="button" disabled>Stop</button>
+      <button id="mailInboxClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <p>Emails in this folder, read on this computer. Links and attachments are inactive. Warnings are indicators, not proof.</p>
+    <div class="csv-bar">
+      <input id="mailInboxSearch" class="csv-search" type="search" placeholder="Search sender, recipient, subject or attachment name" aria-label="Search emails">
+      <select id="mailInboxLevel" class="csv-btn" aria-label="Filter by warnings"><option value="all">All emails</option><option value="warn">With warnings</option><option value="note">Notes only</option><option value="none">No warnings or notes</option></select>
+      <select id="mailInboxTag" class="csv-btn" aria-label="Filter by tag"><option value="all">All tags</option><option>Unreviewed</option><option>Spam</option><option>Phishing</option><option>Legitimate</option><option>Needs review</option></select>
+      <label class="csv-option"><input id="mailInboxFiles" type="checkbox"> With attachments</label>
+    </div>
+    <p id="mailInboxStatus" role="status"></p>
+    <div id="mailInboxSkipped"></div>
+    <div class="mail-panes">
+      <div class="mail-list">
+        <table><thead><tr><th data-sort="warnings" scope="col"><button type="button">Warnings</button></th><th data-sort="from" scope="col"><button type="button">From</button></th><th data-sort="subject" scope="col"><button type="button">Subject</button></th><th data-sort="time" scope="col"><button type="button">Date</button></th><th data-sort="files" scope="col"><button type="button">Files</button></th><th data-sort="tag" scope="col"><button type="button">Tag</button></th></tr></thead><tbody id="mailInboxRows"></tbody></table>
+        <p id="mailInboxEmpty" hidden>No emails match these filters.</p>
+        <button id="mailInboxMore" class="csv-btn" type="button" hidden>Show more</button>
+      </div>
+      <div id="mailInboxPreview" tabindex="0" role="region" aria-label="Email preview"></div>
+    </div>
+  </dialog>
   <dialog id="crossRefDlg" aria-labelledby="crossRefTitle">
     <h2 id="crossRefTitle">Cross-file references</h2>
-    <p>Find literal identifiers in supported files in the current folder. Files over 2 MB or unavailable files are skipped.</p>
+    <p>Find literal identifiers in text files, PDFs and emails in the current folder. Files that cannot be searched are listed.</p>
     <div class="csv-bar">
       <input id="crossRefQuery" type="text" maxlength="1000" placeholder="Identifier or text" aria-label="Identifier or text">
       <label><input id="crossRefWord" type="checkbox" checked> Whole word</label>

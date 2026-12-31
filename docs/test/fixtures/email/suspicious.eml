@@ -1,0 +1,22 @@
+From: "Example Bank" <alerts@bank.example>
+Reply-To: helper@collect.example
+To: reader@inbox.example
+Date: Mon, 5 Oct 2026 09:30:00 +0000
+Subject: =?utf-8?B?VXJnZW50OiBjb25maXJtIHlvdXIgYWNjb3VudCDimqA=?=
+Authentication-Results: mx.inbox.example; spf=fail; dkim=fail
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: text/html; charset=utf-8
+
+<h1>Account notice</h1><script>window.PWN='eml-script'</script>
+<img src="http://track.collect.example/p.png" onerror="window.PWN='eml-img'">
+<p>Sign in within <b>platypus</b> hours: <a href="http://login.collect.example/x">https://bank.example/login</a></p>
+--b1
+Content-Type: application/octet-stream; name="invoice.pdf.exe"
+Content-Disposition: attachment; filename="invoice.pdf.exe"
+Content-Transfer-Encoding: base64
+
+bm90IGEgcHJvZ3JhbQ==
+--b1--

@@ -45,7 +45,7 @@
     }));
     // The table view's own filter boxes and header switch are the viewer's controls, not document content.
     const inputs = [...output.querySelectorAll('input, textarea, select, button[form], button[formaction]')]
-      .filter(el => !el.closest('.csv-bar, .csv-filters'));
+      .filter(el => !el.closest('.csv-bar, .csv-filters') && !(isSpecialDoc(currentPath) && el.closest('.csv-analysis-metrics, select[aria-label="Manual email tag"]')));
     return {
       badTags: [...output.querySelectorAll(BAD_TAGS)].map(el => el.tagName.toLowerCase()),
       onAttrs: onAttrs.map(el => el.tagName.toLowerCase()),
@@ -117,6 +117,7 @@
     const table = output.querySelector('.csv-table');
     if (!table) return ['no table drawn'];
     if (/wide\.csv$/i.test(name)) return checkColumns();
+    if (!/data\.csv$/i.test(name)) return table.tBodies[0].rows.length ? [] : ['no rows'];      // the exact checks below are for data.csv
     const rows = () => [...table.tBodies[0].rows].map(r => [...r.cells].map(c => c.textContent));
     const heads = [...table.tHead.rows[0].cells].map(c => c.textContent);
     if (heads.join('|') !== 'Name|City|Amount|Note') problems.push('header: ' + heads.join('|'));
@@ -293,6 +294,34 @@
       box.checked = false; box.dispatchEvent(new Event('change'));
       if (getComputedStyle(v.querySelector('.nb-outputs')).display !== 'none') problems.push('outputs not hidden');
       box.checked = true; box.dispatchEvent(new Event('change'));
+      return problems;
+    }
+    if (ext === 'mmd' || ext === 'mermaid')
+      return (await wait('.code-file .mermaid svg')) ? problems : ['graph not drawn'];
+    if (ext === 'eml') {
+      if (!(await wait('.email-body-text')) && name !== 'no-headers.eml') return ['no email view'];
+      if (name === 'suspicious.eml') {
+        if (!output.textContent.includes('Reply-To differs from From')) problems.push('reply address finding');
+        if (output.querySelector('img, a[href]')) problems.push('active content from the email');
+      }
+      return problems;
+    }
+    if (ext === 'pdf') {
+      for (let i = 0; i < 200 && !/Page 1 of|Could not open/.test(output.textContent); i++) await sleep(50);
+      const opened = /Page 1 of 2/.test(output.textContent) && !!output.querySelector('.pdf-page canvas');
+      if (opened !== (name === 'active.pdf')) problems.push('PDF view: ' + output.textContent.slice(0, 200));
+      if (opened) {
+        // Its scripts (on open, by name, per page, on a link, on a form field) must not run: only a picture of the page is shown.
+        [...output.querySelectorAll('button')].find(b => b.textContent.startsWith('Next')).click();
+        for (let i = 0; i < 100 && !/Page 2 of 2/.test(output.textContent); i++) await sleep(50);
+        const canvas = output.querySelector('.pdf-page canvas'), r = canvas.getBoundingClientRect();
+        for (const [x, y] of [[100, 87], [100, 182], [100, 222]]) canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + x, clientY: r.top + y }));
+        await sleep(300);
+        if (window.PWN !== undefined) problems.push('a PDF script ran: ' + window.PWN);
+        if (output.querySelector('.pdf-page').children.length !== 1 || output.querySelector('.pdf-page a, .pdf-page input, .pdf-page form')) problems.push('the PDF page is not only a picture');
+        const report = await inspectPdf(bytes, () => true);
+        if (!report.findings.some(f => f.title === 'PDF contains JavaScript')) problems.push('PDF scripts not reported');
+      }
       return problems;
     }
     // Code, text and config: line numbers match the file, the text is all there.
@@ -528,6 +557,119 @@
     return problems;
   }
 
+  // The whole folder at once: Email inbox, Security dashboard, Find in folder, Cross-file references, side-by-side.
+  async function checkFolderTools() {
+    const problems = [], $ = id => document.getElementById(id);
+    const until = async (test, what) => { for (let i = 0; i < 400; i++) { if (test()) return true; await sleep(50); } problems.push('timed out: ' + what); return false; };
+    const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(what + ': ' + JSON.stringify(got)); };
+    const dot = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+    localStorage.removeItem('readsafe-email-tags-v1');
+    loadEntries([{ path: 'plain.txt', file: new File(['no mail here'], 'plain.txt') }]);
+    await sleep(100);
+    if (getComputedStyle($('mailInboxBtn')).display !== 'none') problems.push('inbox button without emails');
+    loadEntries([...window.TESTDOCS.map(([name, b64]) => ({ path: 't/' + name, file: new File([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], name) })),
+                 { path: 't/local-dot.png', file: new File([dot], 'local-dot.png', { type: 'image/png' }) }]);
+    await sleep(200);
+    // ---- inbox
+    if (getComputedStyle($('mailInboxBtn')).display === 'none') problems.push('inbox button missing');
+    $('mailInboxBtn').click();
+    await until(() => !$('mailInboxScan').disabled, 'inbox scan');
+    const rows = () => [...$('mailInboxRows').rows].map(r => r.dataset.path.split('/').pop());
+    same(rows(), ['attachments.eml', 'arabic.eml', 'suspicious.eml'], 'inbox newest first');
+    if (!$('mailInboxSkipped').textContent.includes('no-headers.eml')) problems.push('unreadable email not listed');
+    const cells = r => [...$('mailInboxRows').rows[r].cells].map(c => c.textContent);
+    if (!cells(2)[2].startsWith('Urgent: confirm your account ⚠') || !cells(2)[1].includes('alerts@bank.example') || cells(2)[4] !== '📎 1' || !cells(2)[0].startsWith('⚠')) problems.push('inbox row: ' + JSON.stringify(cells(2)));
+    if (cells(1)[2] !== 'ملخص الاجتماع' || cells(1)[0] !== 'None') problems.push('arabic row: ' + JSON.stringify(cells(1)));
+    const set = (id, v) => { const e = $(id); if (e.type === 'checkbox') e.checked = v; else e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
+    set('mailInboxSearch', 'invoice'); same(rows(), ['suspicious.eml'], 'inbox search'); set('mailInboxSearch', 'no such mail');
+    const emptyShown = () => getComputedStyle($('mailInboxEmpty')).display !== 'none';
+    if (!emptyShown()) problems.push('no empty message'); set('mailInboxSearch', '');
+    if (emptyShown()) problems.push('empty message shown beside emails');
+    set('mailInboxLevel', 'warn'); same(rows(), ['attachments.eml', 'suspicious.eml'], 'warnings filter');
+    set('mailInboxLevel', 'none'); same(rows(), ['arabic.eml'], 'no warnings filter'); set('mailInboxLevel', 'all');
+    set('mailInboxFiles', true); same(rows(), ['attachments.eml', 'suspicious.eml'], 'attachments filter'); set('mailInboxFiles', false);
+    const head = by => $('mailInboxDlg').querySelector(`th[data-sort="${by}"] button`);
+    head('time').click(); same(rows(), ['suspicious.eml', 'arabic.eml', 'attachments.eml'], 'oldest first');
+    head('warnings').click(); same(rows(), ['suspicious.eml', 'attachments.eml', 'arabic.eml'], 'most warnings first');
+    $('mailInboxRows').rows[0].querySelector('button').click();
+    await until(() => $('mailInboxPreview').querySelector('.mail-text'), 'inbox preview');
+    const preview = $('mailInboxPreview');
+    for (const want of ['Reply-To differs from From', 'invoice.pdf.exe', 'http://login.collect.example/x', 'platypus'])
+      if (!preview.textContent.includes(want)) problems.push('preview without ' + want);
+    if (preview.querySelector('img, script, a, iframe')) problems.push('active content in the preview');
+    // Emails are text only: pictures and attachments are named, never opened - in the inbox and in the email view.
+    $('mailInboxRows').querySelector('tr[data-path$="attachments.eml"] button').click();
+    await until(() => preview.textContent.includes('photo.png') && preview.textContent.includes('plan.pdf'), 'attachment names');
+    const opens = root => root.querySelector('img, canvas, svg, iframe, object, embed, video, audio, a, form, input') || [...root.querySelectorAll('button')].find(b => b.textContent !== 'Open full email view');
+    if (opens(preview)) problems.push('the inbox opens email content: ' + opens(preview).outerHTML.slice(0, 200));
+    if (!preview.querySelector('.mail-text').textContent.includes('Site visit report')) problems.push('email text');
+    $('mailInboxClose').click(); await openDoc('t/attachments.eml'); await sleep(100);
+    if (opens(output)) problems.push('the email view opens email content: ' + opens(output).outerHTML.slice(0, 200));
+    $('mailInboxBtn').click(); await until(() => !$('mailInboxScan').disabled, 'inbox again');
+    $('mailInboxRows').querySelector('tr[data-path$="suspicious.eml"] button').click();
+    await until(() => preview.textContent.includes('invoice.pdf.exe'), 'suspicious email again');
+    const tag = $('mailInboxRows').rows[0].querySelector('select');
+    tag.value = 'Phishing'; tag.dispatchEvent(new Event('change'));
+    if (preview.querySelector('select').value !== 'Phishing') problems.push('tag in the preview');
+    set('mailInboxTag', 'Phishing'); same(rows(), ['suspicious.eml'], 'tag filter'); set('mailInboxTag', 'all');
+    [...preview.querySelectorAll('button')].find(b => b.textContent === 'Open full email view').click();
+    await until(() => /suspicious\.eml$/.test(currentPath) && output.querySelector('.email-body-text'), 'existing email view');
+    const viewTag = output.querySelector('select[aria-label="Manual email tag"]');
+    if ($('mailInboxDlg').open || viewTag.value !== 'Phishing') problems.push('tag in the email view: ' + viewTag.value);
+    viewTag.value = 'Spam'; viewTag.dispatchEvent(new Event('change'));
+    $('mailInboxBtn').click();
+    await until(() => !$('mailInboxScan').disabled, 'second inbox scan');
+    if (![...$('mailInboxRows').rows].some(r => r.querySelector('select').value === 'Spam')) problems.push('tag from the email view');
+    $('mailInboxClose').click(); $('mailInboxBtn').click();      // reopened at once: the scan must still finish
+    await until(() => !$('mailInboxScan').disabled, 'inbox reopened at once');
+    $('mailInboxClose').click();
+    // ---- security dashboard
+    $('securityDashBtn').click(); $('securityDashScan').click();
+    await until(() => !$('securityDashScan').disabled, 'dashboard');
+    const card = name => [...$('securityDashResults').querySelectorAll('details')].find(d => d.firstChild.textContent.includes(name));
+    for (const [file, titles] of [['active.pdf', ['PDF contains JavaScript', 'Program or script embedded in the PDF', 'Unusual link address']], ['suspicious.eml', ['Reply-To differs from From', 'Double file extension']]])
+      for (const t of titles) if (!card(file)?.textContent.includes(t)) problems.push(file + ' without ' + t + ': ' + card(file)?.textContent.slice(0, 300));
+    const unchecked = card('Not checked')?.textContent || '';
+    for (const f of ['damaged.pdf', 'no-headers.eml', 'book.xlsx']) if (!unchecked.includes(f)) problems.push('not listed as unchecked: ' + f);
+    const link = [...(card('active.pdf')?.querySelectorAll('button') || [])].find(b => b.textContent.startsWith('Page 2'));
+    if (!link) problems.push('no page number for the PDF link');
+    else { link.click(); await until(() => /Page 2 of 2/.test(output.textContent), 'PDF opens on page 2'); }
+    if ($('securityDashDlg').open) $('securityDashDlg').close();
+    // ---- cross-file references
+    const cross = async q => { $('crossRefBtn').click(); $('crossRefQuery').value = q; $('crossRefScan').click(); await until(() => !$('crossRefScan').disabled, 'cross ' + q); return [...$('crossRefResults').querySelectorAll('button.folder-find-result')]; };
+    let hits = await cross('quokka');
+    if (hits.length !== 1 || !hits[0].textContent.startsWith('Page 2')) problems.push('PDF reference: ' + hits.map(h => h.textContent));
+    else { await openDoc('t/data.csv'); hits[0].click(); await until(() => /Page 2 of 2/.test(output.textContent), 'reference opens page 2'); }
+    hits = await cross('platypus');
+    if (hits.length !== 1) problems.push('email reference: ' + hits.length);
+    else { hits[0].click(); await until(() => output.querySelector('.email-body-text') && findMatches.length === 1, 'reference opens the email'); }
+    if ($('crossRefDlg').open) $('crossRefDlg').close();
+    // ---- find in folder
+    openFind(); setFolderFindMode(true); findInput.value = 'quokka appears';
+    await searchFolderFiles();
+    const found = [...folderFindResults.querySelectorAll('button')];
+    if (found.length !== 1 || !/active\.pdf.*page 2/.test(found[0].textContent) || !found[0].textContent.includes('on page two only')) problems.push('find in folder: ' + found.map(b => b.textContent));
+    else { found[0].click(); await until(() => /Page 2 of 2/.test(output.textContent) && output.querySelector('input[type=search]')?.value === 'quokka appears', 'folder result opens page 2'); }
+    if (!folderFindResults.textContent.includes('damaged.pdf')) problems.push('find in folder does not list the damaged PDF');
+    closeFind();
+    // ---- side-by-side reading
+    await openDoc('t/picture-callout.md'); await sleep(200);
+    $('splitReadBtn').click();
+    await until(() => $('splitLeftBody').querySelector('.callout-note'), 'side-by-side callout');
+    await sleep(200);
+    const pics = [...$('splitLeftBody').querySelectorAll('img')];
+    if (pics.length !== 2 || pics.some(p => !p.complete || !p.naturalWidth)) problems.push('side-by-side pictures: ' + pics.map(p => p.outerHTML));
+    if ($('splitLeftBody').textContent.includes('[!NOTE]') || $('splitLeftBody').querySelector('a[href]')) problems.push('side-by-side text');
+    $('splitClose').click();
+    // ---- bars in Compare folders have a size
+    const bar = document.createElement('div'); bar.className = 'fcd-status-row'; bar.dataset.status = 'added'; bar.style.width = '400px';
+    bar.innerHTML = '<span>Added</span><span class="fcd-status-track"><span class="fcd-status-bar" style="width:50%"></span></span><strong>1</strong>';
+    document.body.append(bar);
+    if (!(bar.querySelector('.fcd-status-bar').getBoundingClientRect().width > 50)) problems.push('comparison bar has no width');
+    bar.remove(); localStorage.removeItem('readsafe-email-tags-v1');
+    return problems;
+  }
+
   async function run() {
     const results = [];
     // Loads while a document is open: the page's own files (fonts, libraries) are fine; anything else - another
@@ -584,6 +726,9 @@
                    viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
     const originProblems = await checkOriginDisplay();
     results.push({ name: '(file origin, Defender)', rendered: true, breakdown: originProblems.length ? 'bad' : 'ok', tableProblems: originProblems,
+                   viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
+    const folderProblems = await checkFolderTools();
+    results.push({ name: '(folder tools and email inbox)', rendered: true, breakdown: folderProblems.length ? 'bad' : 'ok', tableProblems: folderProblems,
                    viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
     const libs = LIBRARIES.map(l => ({ name: l.name, version: l.version, loaded: !!l.loaded() }));
     await fetch(`/${token}/result`, { method: 'POST', body: JSON.stringify({ results, pageErrors, libs }) });

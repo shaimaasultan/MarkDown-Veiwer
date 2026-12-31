@@ -421,6 +421,7 @@ function buildList() {
   const hidden = hiddenTypes();
   buildToolbarTypeToggles();
   updateFolderResultFilter();
+  updateMailInboxButton();
   fileList.innerHTML = '';
   for (const p of mdPaths) {
     if (folderSearchOnly && !folderSearchPaths.has(key(p))) continue;
@@ -865,7 +866,7 @@ function renderDoc({ anchor = null, keepScroll = false } = {}) {
 }
 
 // Local files a link may open in a new window. Anything that could run code when opened directly
-// (HTML, SVG, scripts, PDFs, programs, …) is never linked; the link text stays but is inactive.
+// (HTML, SVG, scripts, PDFs, programs, …) is never opened that way; the link text stays but is inactive.
 const OPENABLE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|mp4|webm|mp3|wav|ogg|txt)$/i;
 
 // Video and audio files the viewer plays (the app hands these out).
@@ -3065,8 +3066,19 @@ function renderEmailDocument() {
 }
 let pdfSession = null;
 let pdfLibrary = null;
+let pdfGoTo = null;             // { path, page, query }: where a folder result opens its PDF
+async function loadPdfLibrary() {
+  // Import the bundled worker module first. PDF.js then uses its in-process fallback,
+  // avoiding worker permissions and any document-supplied URLs.
+  await import('./lib/pdfjs/pdf.worker.min.mjs');
+  pdfLibrary ||= await import('./lib/pdfjs/pdf.min.mjs');
+}
+const pdfOpenTask = bytes => pdfLibrary.getDocument({ data: bytes.slice(), isEvalSupported: false,
+  useSystemFonts: false, disableFontFace: true, disableAutoFetch: true, disableStream: true,
+  useWorkerFetch: false, enableXfa: false, stopAtErrors: true, maxImageSize: 16000000 });
 async function renderPdfDocument() {
   const path = currentPath, bytes = currentBinary;
+  const goTo = pdfGoTo && key(pdfGoTo.path) === key(path) ? pdfGoTo : null; pdfGoTo = null;
   if (pdfSession) { pdfSession.cancelled = true; pdfSession.task?.destroy().catch(() => {}); }
   const session = pdfSession = { cancelled: false, task: null };
   const view = csvMake('div', 'csv-view'), bar = csvMake('div', 'csv-bar');
@@ -3142,17 +3154,14 @@ async function renderPdfDocument() {
   zoom.addEventListener('change', drawPage);
   query.addEventListener('keydown', e => { if (e.key === 'Enter') findText(); });
   try {
-    // Import the bundled worker module first. PDF.js then uses its in-process fallback,
-    // avoiding worker permissions and any document-supplied URLs.
-    await import('./lib/pdfjs/pdf.worker.min.mjs');
-    pdfLibrary ||= await import('./lib/pdfjs/pdf.min.mjs');
+    await loadPdfLibrary();
     if (session.cancelled || currentPath !== path) return;
-    session.task = pdfLibrary.getDocument({ data: bytes.slice(), isEvalSupported: false,
-      useSystemFonts: false, disableFontFace: true, disableAutoFetch: true, disableStream: true,
-      useWorkerFetch: false, enableXfa: false, stopAtErrors: true, maxImageSize: 16000000 });
+    session.task = pdfOpenTask(bytes);
     doc = await session.task.promise;
     if (session.cancelled || !view.isConnected) return;
-    pageNo.max = String(doc.numPages); showPage(1);
+    pageNo.max = String(doc.numPages);
+    if (goTo?.query) query.value = goTo.query;
+    showPage(Math.min(goTo?.page || 1, doc.numPages));
     specialStats = () => statsLine([['PDF', doc.numPages + ' pages · ' + fmt(bytes.length) + ' bytes'],
       ['How this file is shown', 'Offline canvas rendering. PDF actions, scripts and links are not activated.']]);
     specialStats();
@@ -5849,6 +5858,7 @@ function highlightSimilarPassage(query, reportedScore) {
 }
 
 function highlightFolderMatchesInOpenDocument(query) {
+  if (typeOf(currentPath)?.id === 'pdf') return false;      // drawn as a picture: it has its own Find
   const { text, parts } = searchIndex();
   if (!parts.length) return false;
   const normalizedQuery = query.trim().replace(/\s+/g, ' ');
@@ -5901,13 +5911,12 @@ function highlightFolderMatchesInOpenDocument(query) {
 
 // Stream app files and reject oversized inputs before buffering them. The file path still goes through
 // the app's scoped /fs/ endpoint, which applies the same folder boundary and Defender checks as Open.
-async function readFolderSearchText(path, maxBytes = 2 * 1024 * 1024) {
-  if (/\.(pdf|xlsx|eml)$/i.test(path)) return null;
+async function readFolderBytes(path, maxBytes) {
   if (source !== 'app') {
     try {
       const entry = fileMap.get(key(path));
       if (!entry || entry.file.size > maxBytes) return null;
-      return decodeBytes(await entry.file.arrayBuffer()).text;
+      return new Uint8Array(await entry.file.arrayBuffer());
     } catch { return null; }
   }
   try {
@@ -5925,8 +5934,13 @@ async function readFolderSearchText(path, maxBytes = 2 * 1024 * 1024) {
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    return decodeBytes(bytes.buffer).text;
+    return bytes;
   } catch { return null; }
+}
+async function readFolderSearchText(path, maxBytes = 2 * 1024 * 1024) {
+  if (/\.(pdf|xlsx|eml)$/i.test(path)) return null;
+  const bytes = await readFolderBytes(path, maxBytes);
+  try { return bytes && decodeBytes(bytes.buffer).text; } catch { return null; }
 }
 
 async function searchFolderFiles() {
@@ -5958,17 +5972,21 @@ async function searchFolderFiles() {
   } catch { findInput.classList.add('invalid'); findCount.textContent = 'Invalid search'; findCount.className = 'none'; return; }
   findInput.classList.remove('invalid');
   folderSearchQueryKey = queryKey;
-  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
+  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'media'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
   const found = [];
   folderFindResults.setAttribute('aria-busy', 'true');
-  let skipped = 0, totalMatches = 0, countTruncated = false;
+  const skipped = [];
+  let totalMatches = 0, countTruncated = false;
   findCount.className = '';
   for (let i = 0; i < candidates.length; i++) {
     if (run !== folderFindRun || !folderFindMode) return;
     const path = candidates[i];
     findCount.textContent = `Searching ${i + 1}/${candidates.length}`;
-    const text = await readFolderSearchText(path);
-    if (text === null) { skipped++; continue; }
+    const read = await readFolderContents(path, () => run === folderFindRun && folderFindMode);
+    if (run !== folderFindRun || !folderFindMode) return;
+    if (read.reason) { skipped.push({ path, reason: read.reason }); continue; }
+    if (read.partial) skipped.push({ path, reason: 'Only the first ' + FOLDER_PDF_MAX_PAGES + ' pages were searched' });
+    const text = read.text;
     let searchText = text;
     let matchPattern = pattern;
     matchPattern.lastIndex = 0;
@@ -5999,7 +6017,7 @@ async function searchFolderFiles() {
           const line = similarityText.slice(0, similarity.index).split(/\r\n|\r|\n/).length;
           const rawLine = text.split(/\r\n|\r|\n/)[line - 1]?.trim() || similarity.snippet;
           const snippet = rawLine.length > 240 ? `${rawLine.slice(0, 110)}…${rawLine.slice(-110)}` : rawLine;
-          found.push({ path, line, count: 0, capped: false, snippet, similarity: similarity.score, approximate: true });
+          found.push({ path, line, unit: read.unit, count: 0, capped: false, snippet: read.unit === 'page' ? textAround(similarityText, similarity.index) : snippet, similarity: similarity.score, approximate: true });
           totalMatches++;
         }
       }
@@ -6014,7 +6032,7 @@ async function searchFolderFiles() {
     const line = searchText.slice(0, first).split(/\r\n|\r|\n/).length;
     const rawLine = text.split(/\r\n|\r|\n/)[line - 1]?.trim() || '';
     const snippet = rawLine.length > 240 ? `${rawLine.slice(0, 110)}…${rawLine.slice(-110)}` : rawLine;
-    found.push({ path, line, count, capped, snippet, similarity: folderSimilarityMode ? 100 : null });
+    found.push({ path, line, unit: read.unit, count, capped, snippet: read.unit === 'page' ? textAround(searchText, first) : snippet, similarity: folderSimilarityMode ? 100 : null });
   }
   if (run !== folderFindRun || !folderFindMode) return;
   folderFindResults.setAttribute('aria-busy', 'false');
@@ -6024,13 +6042,14 @@ async function searchFolderFiles() {
   buildList();
   if (folderSimilarityMode) found.sort((a, b) => b.similarity - a.similarity);
   findCount.textContent = folderSimilarityMode
-    ? `${fmt(found.length)} similar results${skipped ? ` · ${fmt(skipped)} skipped` : ''}`
-    : `${fmt(totalMatches)}${countTruncated ? '+' : ''} matches in ${fmt(found.length)} files${skipped ? ` · ${fmt(skipped)} skipped` : ''}`;
+    ? `${fmt(found.length)} similar results${skipped.length ? ` · ${fmt(skipped.length)} not fully searched` : ''}`
+    : `${fmt(totalMatches)}${countTruncated ? '+' : ''} matches in ${fmt(found.length)} files${skipped.length ? ` · ${fmt(skipped.length)} not fully searched` : ''}`;
   if (!found.length) {
     const empty = document.createElement('div');
     empty.className = 'folder-find-result';
-    empty.textContent = `${folderSimilarityMode ? 'No similar results (minimum 60%; query needs at least 4 distinct words)' : 'No matches'}${skipped ? ` · ${fmt(skipped)} file(s) skipped (over 2 MB or unavailable)` : ''}`;
+    empty.textContent = `${folderSimilarityMode ? 'No similar results (minimum 60%; query needs at least 4 distinct words)' : 'No matches'}`;
     folderFindResults.append(empty);
+    if (skipped.length) folderFindResults.append(uncheckedList(skipped, 'Not fully searched'));
     return;
   }
   for (const item of found) {
@@ -6039,12 +6058,18 @@ async function searchFolderFiles() {
     button.className = 'folder-find-result';
     const pathLabel = document.createElement('span');
     pathLabel.className = 'folder-find-path';
-    pathLabel.textContent = `${item.path} · ${item.similarity !== null && item.similarity !== undefined ? `${item.similarity}% similar` : `${fmt(item.count)}${item.capped ? '+' : ''} ${item.count === 1 ? 'match' : 'matches'}`} · line ${fmt(item.line)}`;
+    pathLabel.textContent = `${item.path} · ${item.similarity !== null && item.similarity !== undefined ? `${item.similarity}% similar` : `${fmt(item.count)}${item.capped ? '+' : ''} ${item.count === 1 ? 'match' : 'matches'}`} · ${item.unit} ${fmt(item.line)}`;
     const snippet = document.createElement('span');
     snippet.className = 'folder-find-snippet';
     snippet.textContent = item.snippet;
     button.append(pathLabel, snippet);
     button.addEventListener('click', async () => {
+      if (item.unit === 'page') {              // a PDF opens on the page with the match, ready for its own Find
+        pdfGoTo = { path: item.path, page: item.line, query: findInput.value.trim() };
+        closeFind();
+        await openDoc(item.path);
+        return;
+      }
       setFolderFindMode(false);
       if (await openDoc(item.path)) {
         findInput.focus();
@@ -6054,12 +6079,7 @@ async function searchFolderFiles() {
     });
     folderFindResults.append(button);
   }
-  if (skipped) {
-    const note = document.createElement('div');
-    note.className = 'folder-find-result';
-    note.textContent = `${fmt(skipped)} file(s) skipped (over 2 MB or unavailable).`;
-    folderFindResults.append(note);
-  }
+  if (skipped.length) folderFindResults.append(uncheckedList(skipped, 'Not fully searched'));
   if (currentPath && folderSearchPaths.has(key(currentPath)))
     highlightFolderMatchesInOpenDocument(findInput.value);
 }
@@ -6647,6 +6667,290 @@ document.getElementById('workspaceSave').addEventListener('click', async () => {
     workspaceName.value = '';
   } catch (e) { workspaceStatus.textContent = e.message; }
 });
+// ---------------------------------------------------------------- PDF and email contents for the folder tools
+// Read as data only: PDF scripts and actions are listed, never run; attachments are named, never opened.
+const FOLDER_PDF_MAX_BYTES = 25 * 1024 * 1024, FOLDER_PDF_MAX_PAGES = 300, FOLDER_EMAIL_MAX_BYTES = 10 * 1024 * 1024;
+const PDF_RISKY_FILE = /\.(exe|com|scr|bat|cmd|ps1|js|jse|vbs|vbe|hta|lnk|msi|iso|docm|xlsm)$/i;
+
+// A few characters around a match on a long line (a PDF page is one line here).
+const textAround = (text, at) => (at > 80 ? '…' : '') + text.slice(Math.max(0, at - 80), at + 160).replace(/\s+/g, ' ').trim() + (at + 160 < text.length ? '…' : '');
+
+// The same readable text, links and findings as the email view shows, without drawing anything.
+function inspectEmail(bytes) {
+  if (bytes.length > FOLDER_EMAIL_MAX_BYTES) throw new Error('Larger than 10 MB');
+  const mail = parseEmail(bytes);
+  if (!['from', 'to', 'subject', 'date', 'received', 'message-id'].some(k => mail.headers.has(k))) throw new Error('No email headers found');
+  const links = new Set(), labels = new Map();
+  const plain = mail.parts.find(p => p.type === 'text/plain'), html = mail.parts.find(p => p.type === 'text/html');
+  let htmlText = '';
+  if (html) {
+    // Parsed into a template, which is inert and never attached to the document.
+    const template = document.createElement('template'); template.innerHTML = html.text;
+    template.content.querySelectorAll('a[href],img[src],area[href]').forEach(el => {
+      const v = el.getAttribute('href') || el.getAttribute('src');
+      if (!v || links.size >= 500) return;
+      const dest = v.slice(0, 2048); links.add(dest);
+      if (el.tagName === 'A') labels.set(dest, (el.textContent || '').trim().slice(0, 200));
+    });
+    template.content.querySelectorAll('script,style,template,noscript').forEach(el => el.remove());
+    htmlText = template.content.textContent || '';
+  }
+  const text = plain?.text || htmlText;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) if (links.size < 500) links.add(m[0].slice(0, 2048));
+  const header = k => mail.words((mail.headers.get(k) || [])[0] || '').trim();
+  return { header, text, links: [...links], labels, attachments: mail.attachments, findings: emailFindings(mail, text, links, labels) };
+}
+
+// Findings grouped by title, in the form the Security dashboard shows.
+function folderReport(list) {
+  const groups = new Map(), counts = { risk: 0, caution: 0, note: 0 };
+  for (const f of list) {
+    const id = f.level + '|' + f.title;
+    let g = groups.get(id);
+    if (!g) { groups.set(id, g = { level: f.level, title: f.title, why: f.why || '', count: 0, items: [] }); counts[f.level]++; }
+    g.count++;
+    if (g.items.length < 25) g.items.push({ what: String(f.detail || '').slice(0, 300), line: f.page || null });
+  }
+  const order = { risk: 0, caution: 1, note: 2 };
+  return { level: counts.risk ? 'risk' : counts.caution ? 'caution' : 'safe', counts,
+           findings: [...groups.values()].sort((a, b) => order[a.level] - order[b.level]) };
+}
+
+const pdfPageText = async page => (await page.getTextContent()).items.map(x => x.str || '').join(' ').replace(/\s+/g, ' ').trim();
+
+// Runs `use(doc, pages)` on a PDF and always releases it. alive() turns false when the scan is cancelled.
+async function withFolderPdf(bytes, use) {
+  await loadPdfLibrary();
+  const task = pdfOpenTask(bytes);
+  try {
+    const doc = await task.promise;
+    return await use(doc, Math.min(doc.numPages, FOLDER_PDF_MAX_PAGES));
+  } catch (e) {
+    throw e?.name === 'PasswordException' ? new Error('Password protected') : e;
+  } finally { task.destroy().catch(() => {}); }
+}
+
+const pdfText = (bytes, alive) => withFolderPdf(bytes, async (doc, pages) => {
+  const text = [];
+  for (let i = 1; i <= pages && alive(); i++) {
+    const page = await doc.getPage(i);
+    text.push(await pdfPageText(page));
+    page.cleanup();
+  }
+  return { text: text.join('\n'), partial: doc.numPages > pages };
+});
+
+const inspectPdf = (bytes, alive) => withFolderPdf(bytes, async (doc, pages) => {
+  const found = [];
+  const add = (level, title, why, detail, page) => found.push({ level, title, why, detail, page });
+  const attached = (name, page) => add(PDF_RISKY_FILE.test(name) ? 'risk' : 'caution', PDF_RISKY_FILE.test(name) ? 'Program or script embedded in the PDF' : 'File embedded in the PDF',
+    'Another PDF program may offer to open it. The viewer never opens embedded files.', name, page);
+  for (const [name, code] of Object.entries(await doc.getJSActions() || {}))
+    add('caution', 'PDF contains JavaScript', 'Another PDF program may run it. The viewer never runs PDF scripts.', name + ': ' + String([].concat(code)[0] || '').slice(0, 200));
+  for (const [name, file] of Object.entries(await doc.getAttachments() || {})) attached(file.filename || name);
+  let fields = 0;
+  for (let i = 1; i <= pages && alive(); i++) {
+    const page = await doc.getPage(i);
+    for (const a of await page.getAnnotations()) {
+      if (a.subtype === 'Widget') fields++;
+      if (a.subtype === 'FileAttachment') attached(a.file?.filename || '(unnamed)', i);
+      if (a.actions && Object.keys(a.actions).length)
+        add('caution', 'PDF contains JavaScript', 'Another PDF program may run it. The viewer never runs PDF scripts.', Object.keys(a.actions).join(', '), i);
+      const address = a.url || a.unsafeUrl;
+      if (!address) continue;
+      let u = null; try { u = new URL(address); } catch { /* a file name or a damaged address */ }
+      if (!u || !['http:', 'https:', 'mailto:', 'tel:'].includes(u.protocol))
+        add('caution', 'Link to a file, program or unusual address', 'Links in the viewer are inactive. Check the address before you use it elsewhere.', address, i);
+      else if (u.username || u.password || /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) || /(^|\.)xn--/.test(u.hostname))
+        add('caution', 'Unusual link address', 'A numeric address, a name before @, or letters that may imitate another name.', address, i);
+      else if (u.protocol === 'http:') add('note', 'Unencrypted HTTP link', 'The page it opens can be read or changed on the way.', address, i);
+    }
+    page.cleanup();
+  }
+  if (fields) add('note', 'PDF contains a form', 'Form fields are not shown or sent by the viewer.', fmt(fields) + ' field(s)');
+  if (doc.numPages > pages) add('note', 'Only part of this PDF was checked', 'Page limit reached.', 'First ' + fmt(pages) + ' of ' + fmt(doc.numPages) + ' pages');
+  return folderReport(found);
+});
+
+// One file's text for a folder search: { text, unit, partial }, or { reason } when it cannot be searched.
+// A PDF gives one line per page, so a "line" number is its page number.
+async function readFolderContents(path, alive = () => true) {
+  const id = typeOf(path)?.id;
+  try {
+    if (id === 'pdf') {
+      const bytes = await readFolderBytes(path, FOLDER_PDF_MAX_BYTES);
+      if (!bytes) return { reason: 'Larger than 25 MB or unavailable' };
+      const { text, partial } = await pdfText(bytes, alive);
+      return text.trim() ? { text, unit: 'page', partial } : { reason: 'No embedded text (scanned pages need OCR)' };
+    }
+    if (id === 'eml') {
+      const bytes = await readFolderBytes(path, FOLDER_EMAIL_MAX_BYTES);
+      if (!bytes) return { reason: 'Larger than 10 MB or unavailable' };
+      const mail = inspectEmail(bytes);
+      const head = ['From', 'Reply-To', 'To', 'Cc', 'Date', 'Subject'].map(k => [k, mail.header(k.toLowerCase())]).filter(x => x[1]).map(x => x.join(': '));
+      return { text: [...head, ...mail.attachments.map(a => 'Attachment: ' + a.name), '', mail.text].join('\n'), unit: 'line' };
+    }
+  } catch (e) { return { reason: 'Could not be read: ' + (e?.message || 'damaged file') }; }
+  const text = await readFolderSearchText(path);
+  return text === null ? { reason: 'Larger than 2 MB or unavailable' } : { text, unit: 'line' };
+}
+
+// Files a scan could not check, with the reason, so they are never mistaken for clean ones.
+function uncheckedList(list, title = 'Not checked') {
+  const box = csvMake('details', 'csv-analysis');
+  box.append(csvMake('summary', '', title + ' · ' + fmt(list.length)));
+  for (const f of list.slice(0, 200)) box.append(csvMake('p', '', f.path + ' · ' + f.reason));
+  if (list.length > 200) box.append(csvMake('p', '', 'And ' + fmt(list.length - 200) + ' more.'));
+  return box;
+}
+
+// ---------------------------------------------------------------- Email inbox: every email of the folder in one table
+// A view of its own beside the email view, which is unchanged. Message HTML never reaches the page: everything is
+// shown as text, links and attachments stay inactive. Tags are the email view's own (same store).
+const MAIL_MAX_FILES = 2000, MAIL_ROWS = 300;
+const MAIL_TAGS = ['Unreviewed', 'Spam', 'Phishing', 'Legitimate', 'Needs review'];
+const mailEl = name => document.getElementById('mailInbox' + name);
+const mailDlg = mailEl('Dlg'), mailBody = mailEl('Rows'), mailPreview = mailEl('Preview'), mailStatus = mailEl('Status');
+let mailRun = 0, mailShown = MAIL_ROWS, mailItems = [], mailSkipped = [], mailSelected = null, mailSort = { by: 'time', dir: -1 };
+const mailPaths = () => mdPaths.filter(p => typeOf(p)?.id === 'eml' && !SKIP_DIRS.test(p));
+
+function updateMailInboxButton() { mailEl('Btn').hidden = !mailPaths().length; }
+
+function mailSummary(path, mail) {
+  const from = mail.header('from'), m = /^\s*"?([^"<]*?)"?\s*<([^<>]*)>\s*$/.exec(from);
+  const date = mail.header('date'), time = Date.parse(date);
+  const warnings = mail.findings.filter(f => f.level === 'caution').length;
+  return { path, name: m?.[1] || (m ? m[2] : from) || '(no sender)', address: m?.[1] ? m[2] : '', to: mail.header('to'),
+           subject: mail.header('subject') || '(no subject)', time: Number.isNaN(time) ? null : time, date,
+           files: mail.attachments.map(a => a.name), warnings, notes: mail.findings.length - warnings };
+}
+
+async function mailScan() {
+  const run = ++mailRun, all = mailPaths(), paths = all.slice(0, MAIL_MAX_FILES);
+  mailItems = []; mailSkipped = all.slice(MAIL_MAX_FILES).map(path => ({ path, reason: 'Over the limit of ' + fmt(MAIL_MAX_FILES) + ' emails' }));
+  mailSelected = null; mailShown = MAIL_ROWS;
+  mailPreview.replaceChildren(csvMake('p', '', 'Select an email to read it here.'));
+  mailEl('Scan').disabled = true; mailEl('Cancel').disabled = false;
+  let done = 0;
+  for (const path of paths) {
+    mailStatus.textContent = 'Reading ' + fmt(++done) + ' of ' + fmt(paths.length);
+    const bytes = await readFolderBytes(path, FOLDER_EMAIL_MAX_BYTES);
+    if (run !== mailRun) return;
+    if (!bytes) { mailSkipped.push({ path, reason: 'Larger than 10 MB or unavailable' }); continue; }
+    try { mailItems.push(mailSummary(path, inspectEmail(bytes))); }
+    catch (e) { mailSkipped.push({ path, reason: e.message }); }
+    if (done % 25 === 0) { mailRender(); await new Promise(r => setTimeout(r)); if (run !== mailRun) return; }
+  }
+  mailEl('Scan').disabled = false; mailEl('Cancel').disabled = true;
+  mailRender();
+}
+
+function mailVisible() {
+  const q = mailEl('Search').value.trim().toLocaleLowerCase(), level = mailEl('Level').value, tag = mailEl('Tag').value;
+  const filesOnly = mailEl('Files').checked, tags = readEmailTags();
+  const tagOf = m => tags.get(m.path) || 'Unreviewed';
+  const value = { warnings: m => m.warnings * 1000 + m.notes, from: m => m.name, subject: m => m.subject, time: m => m.time, files: m => m.files.length, tag: tagOf }[mailSort.by];
+  const rows = mailItems.filter(m =>
+    (level === 'all' || (level === 'warn' ? m.warnings : level === 'note' ? !m.warnings && m.notes : !m.warnings && !m.notes)) &&
+    (tag === 'all' || tagOf(m) === tag) && (!filesOnly || m.files.length) &&
+    (!q || [m.name, m.address, m.to, m.subject, ...m.files].join('\n').toLocaleLowerCase().includes(q)));
+  // Emails without a readable date always come last.
+  return rows.map(m => ({ m, tag: tagOf(m), v: value(m) })).sort((a, b) => a.v === null || b.v === null
+    ? (a.v === null) - (b.v === null)
+    : (typeof a.v === 'string' ? a.v.localeCompare(b.v) : a.v - b.v) * mailSort.dir || a.m.path.localeCompare(b.m.path));
+}
+
+function mailTagSelect(path, tag) {
+  const select = csvMake('select', 'csv-btn');
+  select.setAttribute('aria-label', 'Email tag');
+  for (const t of MAIL_TAGS) select.append(new Option(t, t));
+  select.value = tag;
+  select.addEventListener('change', () => {
+    try { saveEmailTag(path, select.value); } catch { mailStatus.textContent = 'Could not save this tag.'; return; }
+    // The email view may be showing the same email behind this window.
+    const open = currentPath && key(currentPath) === key(path) && output.querySelector('select[aria-label="Manual email tag"]');
+    if (open) open.value = select.value;
+    mailRender();
+    if (mailSelected === path) for (const s of mailPreview.querySelectorAll('select')) s.value = select.value;
+  });
+  return select;
+}
+
+function mailRender() {
+  const rows = mailVisible(), focused = document.activeElement?.closest?.('#mailInboxRows tr')?.dataset.path, onTag = document.activeElement?.tagName === 'SELECT';
+  mailBody.replaceChildren();
+  for (const { m, tag } of rows.slice(0, mailShown)) {
+    const tr = csvMake('tr', mailSelected === m.path ? 'on' : '');
+    tr.dataset.path = m.path;
+    const cell = (...content) => { const td = csvMake('td'); td.append(...content); tr.append(td); return td; };
+    cell(csvMake('span', m.warnings ? 'mail-warn' : 'mail-quiet', m.warnings ? '⚠ ' + fmt(m.warnings) : m.notes ? 'Notes ' + fmt(m.notes) : 'None'));
+    const from = csvMake('span', '', m.name); from.dir = 'auto';
+    cell(from, ...(m.address ? [csvMake('small', 'mail-quiet', m.address)] : []));
+    const subject = csvMake('button', 'mail-subject', m.subject); subject.type = 'button'; subject.dir = 'auto';
+    cell(subject);
+    cell(m.time === null ? m.date || '—' : new Date(m.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
+    const files = cell(m.files.length ? '📎 ' + fmt(m.files.length) : '—');
+    if (m.files.length) files.title = m.files.join('\n');
+    cell(mailTagSelect(m.path, tag));
+    tr.addEventListener('click', ev => { if (!ev.target.closest('select')) mailSelect(m.path); });
+    mailBody.append(tr);
+    if (focused === m.path) tr.querySelector(onTag ? 'select' : 'button').focus();
+  }
+  for (const th of mailDlg.querySelectorAll('th[data-sort]'))
+    th.setAttribute('aria-sort', th.dataset.sort !== mailSort.by ? 'none' : mailSort.dir > 0 ? 'ascending' : 'descending');
+  mailEl('More').hidden = rows.length <= mailShown;
+  mailEl('Empty').hidden = !!rows.length || !mailItems.length;
+  mailStatus.textContent = fmt(rows.length) + ' of ' + fmt(mailItems.length) + ' emails · ' + fmt(mailItems.filter(m => m.warnings).length) + ' with warnings' +
+    (mailSkipped.length ? ' · ' + fmt(mailSkipped.length) + ' not read' : '');
+  mailEl('Skipped').replaceChildren(...(mailSkipped.length ? [uncheckedList(mailSkipped, 'Not read')] : []));
+}
+
+async function mailSelect(path) {
+  mailSelected = path;
+  for (const tr of mailBody.rows) tr.classList.toggle('on', tr.dataset.path === path);
+  mailPreview.replaceChildren(csvMake('p', '', 'Loading…'));
+  const run = mailRun, bytes = await readFolderBytes(path, FOLDER_EMAIL_MAX_BYTES);
+  if (run !== mailRun || mailSelected !== path) return;
+  let mail;
+  try { if (!bytes) throw new Error('the file is no longer available'); mail = inspectEmail(bytes); }
+  catch (e) { mailPreview.replaceChildren(csvMake('p', '', 'Could not read this email: ' + e.message)); return; }
+  const line = (name, value) => { const p = csvMake('p'); const v = csvMake('span', '', value); v.dir = 'auto'; p.append(csvMake('strong', '', name + ' '), v); return p; };
+  const section = (title, open, rows) => { const d = csvMake('details', 'csv-analysis'); d.open = open; d.append(csvMake('summary', '', title), ...rows); return d; };
+  const title = csvMake('h3', '', mail.header('subject') || '(no subject)'); title.dir = 'auto';
+  const bar = csvMake('div', 'csv-bar'), full = csvMake('button', 'csv-btn', 'Open full email view'); full.type = 'button';
+  full.addEventListener('click', () => { mailDlg.close(); openDoc(path); });
+  bar.append(mailTagSelect(path, readEmailTags().get(path) || 'Unreviewed'), full);
+  const warnings = mail.findings.filter(f => f.level === 'caution'), notes = mail.findings.filter(f => f.level !== 'caution');
+  const finding = f => { const p = csvMake('p'); p.append(csvMake('strong', f.level === 'caution' ? 'mail-warn' : '', f.title), csvMake('span', '', ' · ' + f.detail)); return p; };
+  const text = csvMake('pre', 'mail-text', mail.text.trim() || '(No readable text)'); text.dir = 'auto';
+  const link = url => { const p = csvMake('p'); if (mail.labels.get(url)) p.append(csvMake('span', '', mail.labels.get(url) + ' → ')); p.append(csvMake('code', '', url)); return p; };
+  mailPreview.replaceChildren(title, bar,
+    ...[['From', 'from'], ['Reply to', 'reply-to'], ['To', 'to'], ['Date', 'date']].filter(x => mail.header(x[1])).map(x => line(x[0], mail.header(x[1]))),
+    section('Warnings · ' + fmt(warnings.length), !!warnings.length, warnings.length ? warnings.map(finding) : [csvMake('p', '', 'No warnings found. This does not prove the email is safe.')]),
+    ...(notes.length ? [section('Notes · ' + fmt(notes.length), false, notes.map(finding))] : []),
+    text,
+    ...(mail.links.length ? [section('Link destinations · ' + fmt(mail.links.length), false, [...mail.links.slice(0, 100).map(link),
+      ...(mail.links.length > 100 ? [csvMake('p', '', 'First 100 shown. Open the full email view for the rest.')] : [])])] : []),
+    ...(mail.attachments.length ? [section('Attachments · ' + fmt(mail.attachments.length), true, mail.attachments.map(a => csvMake('p', '', a.name + ' · ' + a.type)))] : []));
+  mailPreview.scrollTop = 0;
+}
+
+mailEl('Btn').addEventListener('click', () => { mailDlg.showModal(); mailScan(); });
+mailEl('Close').addEventListener('click', () => mailDlg.close());
+mailDlg.addEventListener('close', () => { if (!mailDlg.open) mailRun++; });      // the event comes late: it may be open again
+mailEl('Scan').addEventListener('click', mailScan);
+mailEl('Cancel').addEventListener('click', () => {
+  mailRun++; mailEl('Scan').disabled = false; mailEl('Cancel').disabled = true;
+  mailRender(); mailStatus.textContent += ' · Stopped, so this list is incomplete.';
+});
+mailEl('More').addEventListener('click', () => { mailShown += MAIL_ROWS; mailRender(); });
+for (const name of ['Search', 'Level', 'Tag', 'Files']) mailEl(name).addEventListener('input', () => { mailShown = MAIL_ROWS; mailRender(); });
+mailDlg.querySelectorAll('th[data-sort] button').forEach(b => b.addEventListener('click', () => {
+  const by = b.parentElement.dataset.sort;
+  mailSort = { by, dir: mailSort.by === by ? -mailSort.dir : ['time', 'warnings', 'files'].includes(by) ? -1 : 1 };
+  mailRender();
+}));
+
 // Folder dashboard reuses the document checks without changing the open document or origin state.
 const securityDlg = document.getElementById('securityDashDlg');
 const securityStatus = document.getElementById('securityDashStatus');
@@ -6665,6 +6969,7 @@ securityCancel.addEventListener('click', () => {
 });
 async function securityJump(path, line) {
   securityDlg.close();
+  if (typeOf(path)?.id === 'pdf') { pdfGoTo = { path, page: line || 1 }; await openDoc(path); return; }
   if (!await openDoc(path)) return;
   if (line && MD_RE.test(path)) { showSourceLine(line); return; }
   if (line) {
@@ -6676,20 +6981,34 @@ async function securityJump(path, line) {
 }
 securityScan.addEventListener('click', async () => {
   const run = ++securityRun;
-  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
-  let scanned = 0, skipped = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
+  const paths = mdPaths.filter(p => typeOf(p) && !['media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const unchecked = [];
+  let scanned = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
   const findings = [];
   securityResults.replaceChildren(); securityScan.disabled = true; securityCancel.disabled = false;
   try {
     for (let i = 0; i < paths.length; i++) {
       if (run !== securityRun) return;
       securityStatus.textContent = 'Scanning ' + fmt(i + 1) + ' of ' + fmt(paths.length);
-      const path = paths[i], text = await readFolderSearchText(path);
-      if (run !== securityRun) return;
-      if (text === null) { skipped++; continue; }
-      if (!text.trim()) { empty++; scanned++; continue; }
+      const path = paths[i], kind = typeOf(path).id;
       let report;
-      try { report = checkSafety(text, path); } catch { skipped++; continue; }
+      try {
+        if (kind === 'xlsx') { unchecked.push({ path, reason: 'Excel workbooks are not scanned' }); continue; }
+        if (kind === 'pdf' || kind === 'eml') {
+          const bytes = await readFolderBytes(path, kind === 'pdf' ? FOLDER_PDF_MAX_BYTES : FOLDER_EMAIL_MAX_BYTES);
+          if (run !== securityRun) return;
+          if (!bytes) { unchecked.push({ path, reason: 'Larger than ' + (kind === 'pdf' ? '25' : '10') + ' MB or unavailable' }); continue; }
+          report = kind === 'pdf' ? await inspectPdf(bytes, () => run === securityRun)
+            : folderReport(inspectEmail(bytes).findings.map(f => ({ ...f, why: 'An indicator, not proof. Headers can be forged and normal mail can match.' })));
+        } else {
+          const text = await readFolderSearchText(path);
+          if (run !== securityRun) return;
+          if (text === null) { unchecked.push({ path, reason: 'Larger than 2 MB or unavailable' }); continue; }
+          if (!text.trim()) { empty++; scanned++; continue; }
+          report = checkSafety(text, path);
+        }
+      } catch (e) { unchecked.push({ path, reason: 'Could not be checked: ' + (e?.message || 'damaged file') }); continue; }
+      if (run !== securityRun) return;
       scanned++;
       risk += report.counts.risk; caution += report.counts.caution; notes += report.counts.note;
       if (report.findings.length) { flagged++; findings.push({ path, report }); }
@@ -6697,15 +7016,16 @@ securityScan.addEventListener('click', async () => {
     if (run !== securityRun) return;
     const order = { risk: 0, caution: 1, safe: 2 };
     findings.sort((a,b) => order[a.report.level] - order[b.report.level] || a.path.localeCompare(b.path));
-    securityStatus.textContent = fmt(scanned) + ' scanned (' + fmt(empty) + ' empty) · ' + fmt(skipped) +
-      ' skipped · ' + fmt(flagged) + ' files with findings · ' + fmt(risk) + ' risks · ' +
-      fmt(caution) + ' cautions · ' + fmt(notes) + ' notes. Excel and files over 2 MB are not scanned.';
+    securityStatus.textContent = fmt(scanned) + ' scanned (' + fmt(empty) + ' empty) · ' + fmt(unchecked.length) +
+      ' not checked · ' + fmt(flagged) + ' files with findings · ' + fmt(risk) + ' risks · ' +
+      fmt(caution) + ' cautions · ' + fmt(notes) + ' notes.';
     const summary = csvMake('div', 'csv-bar');
     const select = csvMake('select', 'csv-btn'); select.setAttribute('aria-label', 'Filter findings by severity');
     for (const [v, label] of [['all','All findings'],['risk','Risks'],['caution','Cautions'],['note','Notes']]) {
       const option = csvMake('option', '', label); option.value = v; select.append(option);
     }
     summary.append(select); securityResults.append(summary);
+    if (unchecked.length) securityResults.append(uncheckedList(unchecked));
     const list = csvMake('div', 'csv-connections'); securityResults.append(list);
     function render() {
       list.replaceChildren();
@@ -6721,7 +7041,7 @@ securityScan.addEventListener('click', async () => {
           section.append(csvMake('strong', '', f.level.toUpperCase() + ' · ' + f.title + ' (' + fmt(f.count) + ')'),
             csvMake('p', 'csv-info', f.why));
           for (const it of f.items) {
-            const row = csvMake('button', 'folder-find-result', (it.line ? 'Line ' + fmt(it.line) + ' · ' : '') + it.what);
+            const row = csvMake('button', 'folder-find-result', (it.line ? (typeOf(item.path).id === 'pdf' ? 'Page ' : 'Line ') + fmt(it.line) + ' · ' : '') + it.what);
             row.type = 'button'; row.addEventListener('click', () => securityJump(item.path, it.line)); section.append(row);
           }
           if (f.count > f.items.length) section.append(csvMake('p', 'csv-info', 'Additional occurrences: ' + fmt(f.count - f.items.length)));
@@ -6756,8 +7076,13 @@ function crossPattern(query, whole, matchCase) {
   return new RegExp(whole ? '(?<![\\p{L}\\p{N}_])(?:' + literal + ')(?![\\p{L}\\p{N}_])' : literal,
     'gu' + (matchCase ? '' : 'i'));
 }
-async function crossJump(path, line) {
+async function crossJump(path, line, query) {
   crossDlg.close();
+  if (typeOf(path)?.id === 'pdf') { pdfGoTo = { path, page: line, query }; await openDoc(path); return; }
+  if (typeOf(path)?.id === 'eml') {
+    if (await openDoc(path)) { openFind(); findInput.value = query; runFind(false); }
+    return;
+  }
   if (!await openDoc(path)) return;
   if (MD_RE.test(path)) { showSourceLine(line); return; }
   const showLine = () => {
@@ -6794,37 +7119,40 @@ crossScan.addEventListener('click', async () => {
   let pattern;
   try { pattern = crossPattern(query, document.getElementById('crossRefWord').checked, document.getElementById('crossRefCase').checked); }
   catch { crossStatus.textContent = 'Invalid search.'; return; }
-  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   crossResults.replaceChildren(); crossScan.disabled = true; crossCancel.disabled = false;
-  let skipped = 0, matches = 0, files = 0, shown = 0;
+  const skipped = [];
+  let matches = 0, files = 0, shown = 0;
   const maxShown = 2000;
   try {
     for (let i = 0; i < paths.length; i++) {
       if (run !== crossRun) return;
       crossStatus.textContent = 'Searching ' + fmt(i + 1) + ' of ' + fmt(paths.length);
-      const path = paths[i], text = await readFolderSearchText(path);
+      const path = paths[i], read = await readFolderContents(path, () => run === crossRun);
       if (run !== crossRun) return;
-      if (text === null) { skipped++; continue; }
-      const lines = text.split(/\r\n|\r|\n/);
+      if (read.reason) { skipped.push({ path, reason: read.reason }); continue; }
+      if (read.partial) skipped.push({ path, reason: 'Only the first ' + FOLDER_PDF_MAX_PAGES + ' pages were searched' });
+      const lines = read.text.split(/\r\n|\r|\n/);
       let group = null;
       for (let n = 0; n < lines.length; n++) {
         pattern.lastIndex = 0;
-        let count = 0;
-        while (pattern.exec(lines[n])) count++;
+        let count = 0, first = 0;
+        for (let m; (m = pattern.exec(lines[n]));) if (!count++) first = m.index;
         if (!count) continue;
         if (!group) { files++; group = document.createElement('section'); group.className = 'csv-profile-card'; }
         matches += count;
         if (shown >= maxShown) continue;
         if (!group.isConnected) { group.append(csvMake('strong', '', path)); crossResults.append(group); }
         const row = csvMake('button', 'folder-find-result'); row.type = 'button';
-        row.append(csvMake('span', 'folder-find-path', 'Line ' + fmt(n + 1) + ' · ' + fmt(count) + ' match(es)'),
-          csvMake('span', 'folder-find-snippet', lines[n].trim().slice(0, 300)));
-        row.addEventListener('click', () => crossJump(path, n + 1));
+        row.append(csvMake('span', 'folder-find-path', (read.unit === 'page' ? 'Page ' : 'Line ') + fmt(n + 1) + ' · ' + fmt(count) + ' match(es)'),
+          csvMake('span', 'folder-find-snippet', read.unit === 'page' ? textAround(lines[n], first) : lines[n].trim().slice(0, 300)));
+        row.addEventListener('click', () => crossJump(path, n + 1, query));
         group.append(row); shown++;
       }
     }
-    crossStatus.textContent = fmt(matches) + ' matches in ' + fmt(files) + ' files · ' + fmt(skipped) +
-      ' skipped (over 2 MB or unavailable)' + (shown >= maxShown ? ' · Display limited to 2,000 matching lines' : '');
+    crossStatus.textContent = fmt(matches) + ' matches in ' + fmt(files) + ' files · ' + fmt(skipped.length) +
+      ' not fully searched' + (shown >= maxShown ? ' · Display limited to 2,000 matching lines' : '');
+    if (skipped.length) crossResults.prepend(uncheckedList(skipped, 'Not fully searched'));
   } catch (e) { if (run === crossRun) crossStatus.textContent = 'Search failed: ' + e.message; }
   finally { if (run === crossRun) { crossScan.disabled = false; crossCancel.disabled = true; } }
 });
@@ -8742,13 +9070,16 @@ let splitScrolling = false;
 async function splitLoad(side) {
   const path = splitSelects[side].value, body = splitBodies[side], token = ++splitTokens[side];
   body.textContent = path ? 'Loading…' : 'Choose a document.';
+  body.classList.toggle('markdown-body', MD_RE.test(path));
   if (!path) return;
   const text = await readFolderSearchText(path, 4 * 1024 * 1024);
   if (token !== splitTokens[side] || !splitDlg.open) return;
   if (text === null) { body.textContent = 'File unavailable or larger than 4 MB.'; return; }
   if (MD_RE.test(path)) {
     try {
-      body.replaceChildren(sanitize(md.parse(text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, ''))));
+      body.replaceChildren(sanitize(md.parse(text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, '')), { baseDir: dirOf(path) }));
+      markCallouts(body);
+      setDirections(body);
       body.querySelectorAll('a').forEach(a => { a.removeAttribute('href'); a.removeAttribute('target'); });
     } catch { const pre = csvMake('pre', '', text); body.replaceChildren(pre); }
   } else body.replaceChildren(csvMake('pre', '', text));
@@ -10040,7 +10371,7 @@ function showAbout() {
       ['Installed in', appInfo.installDir],
       ['Can read files under', appInfo.readableFolder || '—'],
       ['File types it will read', appInfo.servedTypes],
-      ['Everything else', 'Refused (HTML, scripts, PDFs, programs, …)'],
+      ['Everything else', 'Refused (programs, archives, Office files other than .xlsx, …)'],
       ['Connection', 'Private in-app address — every request is answered by the program itself; no network port'],
       ['Developer tools', 'Off (no F12 / Inspect). Documents are refused if WebView2 debugging has been switched on'],
       ['WebView2', wv]

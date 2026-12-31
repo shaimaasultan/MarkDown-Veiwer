@@ -1,0 +1,111 @@
+From: Site Team <team@solar.example>
+To: reader@inbox.example
+Date: Wed, 7 Oct 2026 08:00:00 +0000
+Subject: Site visit report
+Authentication-Results: mx.inbox.example; spf=pass; dkim=pass; dmarc=pass
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<style>body{display:none}</style><h2 style="color:#0a7570">Site visit report</h2>
+<p>The <b>solar panels</b> are installed. <a href="http://tracker.example/r?id=1" onclick="window.PWN='eml-click'">See the plan</a></p>
+<img src="cid:chart@example" alt="Chart" width="240"><img src="https://tracker.example/open.gif" alt="">
+<img src="cid:fake@example" alt="Fake"><div style="position:fixed;inset:0;background:red">overlay</div>
+<form action="https://tracker.example"><input name="password"></form><svg onload="window.PWN='eml-svg'"></svg>
+--rel
+Content-Type: image/png
+Content-ID: <chart@example>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAPAAAABaCAIAAAAJsExNAAABDUlEQVR4nO3SsQkAIBDAwK+d1sb9
+XUIQwsENkCKzzoaM+V4ADxmaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQ
+pBiaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkx
+NCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhS
+DE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQpBiaFEOTYmhSDE2KoUkxNCmGJsXQpBia
+FEOTYmhSDE2KoUkxNCmGJsXQ7JILHhXKM2LNmvsAAAAASUVORK5CYII=
+--rel
+Content-Type: image/png
+Content-ID: <fake@example>
+Content-Transfer-Encoding: base64
+
+PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+
+--rel--
+--mix
+Content-Type: image/png; name="photo.png"
+Content-Disposition: attachment; filename="photo.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAWZq/8AAACqElEQVR4nO3OQQkAMQAEscqu0BNU
+D/NZDgIRkHPuB/zVfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ
+7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYf
+ANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk
++wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0H
+QLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZ
+fgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsB
+kO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2
+HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4A
+ZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDt
+B0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A
+2X4AZPsBkO0HQLYfANl+AGT7AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HQLYfANl+AGT7
+AZDtB0C2HwDZfgBk+wGQ7QdAth8A2X4AZPsBkO0HwI0euupK/Vf6XHMAAAAASUVORK5CYII=
+--mix
+Content-Type: application/pdf; name="plan.pdf"
+Content-Disposition: attachment; filename="plan.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgL09wZW5BY3Rp
+b24gPDwgL1MgL0phdmFTY3JpcHQgL0pTIChhcHAuYWxlcnRcKCJ4IlwpKSA+PiAvTmFtZXMgPDwg
+L0VtYmVkZGVkRmlsZXMgPDwgL05hbWVzIFsodG9vbC5leGUpIDkgMCBSXSA+PiA+PiA+PgplbmRv
+YmoKMiAwIG9iago8PCAvVHlwZSAvUGFnZXMgL0tpZHMgWzMgMCBSIDQgMCBSXSAvQ291bnQgMiA+
+PgplbmRvYmoKMyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBb
+MCAwIDYxMiA3OTJdIC9Db250ZW50cyA1IDAgUiAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA3
+IDAgUiA+PiA+PiA+PgplbmRvYmoKNCAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBS
+IC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyA2IDAgUiAvUmVzb3VyY2VzIDw8IC9G
+b250IDw8IC9GMSA3IDAgUiA+PiA+PiAvQW5ub3RzIFs4IDAgUl0gPj4KZW5kb2JqCjUgMCBvYmoK
+PDwgL0xlbmd0aCA0OSA+PgpzdHJlYW0KQlQgL0YxIDE4IFRmIDYwIDcwMCBUZCAoUXVhcnRlcmx5
+IG92ZXJ2aWV3KSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjYgMCBvYmoKPDwgL0xlbmd0aCA2NiA+
+PgpzdHJlYW0KQlQgL0YxIDE4IFRmIDYwIDcwMCBUZCAoVGhlIHF1b2trYSBhcHBlYXJzIG9uIHBh
+Z2UgdHdvIG9ubHkpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNyAwIG9iago8PCAvVHlwZSAvRm9u
+dCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCjggMCBvYmoK
+PDwgL1R5cGUgL0Fubm90IC9TdWJ0eXBlIC9MaW5rIC9SZWN0IFs2MCA2OTAgMzAwIDcyMF0gL0Jv
+cmRlciBbMCAwIDBdIC9BIDw8IC9TIC9VUkkgL1VSSSAoaHR0cDovLzE5Mi4wLjIuNy9sb2dpbikg
+Pj4gPj4KZW5kb2JqCjkgMCBvYmoKPDwgL1R5cGUgL0ZpbGVzcGVjIC9GICh0b29sLmV4ZSkgL1VG
+ICh0b29sLmV4ZSkgL0VGIDw8IC9GIDEwIDAgUiA+PiA+PgplbmRvYmoKMTAgMCBvYmoKPDwgL0xl
+bmd0aCAxMyAvVHlwZSAvRW1iZWRkZWRGaWxlID4+CnN0cmVhbQpub3QgYSBwcm9ncmFtCmVuZHN0
+cmVhbQplbmRvYmoKeHJlZgowIDExCjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAw
+MCBuIAowMDAwMDAwMTc0IDAwMDAwIG4gCjAwMDAwMDAyMzcgMDAwMDAgbiAKMDAwMDAwMDM2MyAw
+MDAwMCBuIAowMDAwMDAwNTA1IDAwMDAwIG4gCjAwMDAwMDA2MDQgMDAwMDAgbiAKMDAwMDAwMDcy
+MCAwMDAwMCBuIAowMDAwMDAwNzkwIDAwMDAwIG4gCjAwMDAwMDA5MjUgMDAwMDAgbiAKMDAwMDAw
+MTAxMSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDExIC9Sb290IDEgMCBSID4+CnN0YXJ0eHJl
+ZgoxMDk1CiUlRU9GCg==
+--mix
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+Content-Transfer-Encoding: base64
+
+Tm90ZXM6INmF2LHYrdio2KcgPHNjcmlwdD53aW5kb3cuUFdOPSdlbWwtdHh0Jzwvc2NyaXB0Pg==
+--mix
+Content-Type: application/pdf; name="statement.pdf"
+Content-Disposition: attachment; filename="statement.pdf"
+Content-Transfer-Encoding: base64
+
+TVqQACBub3QgYSByZWFsIHByb2dyYW0=
+--mix
+Content-Type: application/pdf; name="holiday.pdf"
+Content-Disposition: attachment; filename="holiday.pdf"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAHElEQVR4nGM4wcBANiJf56jmUc2j
+mkc1M1BDMwAJ+jiQM+CO+wAAAABJRU5ErkJggg==
+--mix
+Content-Type: application/zip; name="data.zip"
+Content-Disposition: attachment; filename="data.zip"
+Content-Transfer-Encoding: base64
+
+UEsDBCB4
+--mix--

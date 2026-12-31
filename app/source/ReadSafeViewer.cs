@@ -76,7 +76,7 @@ static class Program
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg",
         ".mp4", ".webm", ".mp3", ".wav", ".ogg"
     };
-    // Preview only: the only files handed out from disk are these. PDFs, programs, archives, Office files other
+    // Preview only: the only files handed out from disk are these. Programs, archives, Office files other
     // than .xlsx etc. are refused (403) even if a document links to them.
     static readonly HashSet<string> ServedTypes = new HashSet<string>(DocTypes.Concat(MediaTypes), StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> SkipDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -977,8 +977,8 @@ static class Program
         sb.AppendLine("PREVIEW ONLY: Markdown files are displayed, never executed. Scripts, event handlers,");
         sb.AppendLine("javascript: links, frames, forms and plugins in a document are removed before display");
         sb.AppendLine("and also blocked by the window's security policy. Supported text and media types are read;");
-        sb.AppendLine("HTML is text by default, with an optional script-free sandboxed preview. Unsupported files");
-        sb.AppendLine("such as PDFs and programs are refused.");
+        sb.AppendLine("HTML is text by default, with an optional script-free sandboxed preview. PDFs and emails are");
+        sb.AppendLine("shown without running or opening anything inside them. Programs and archives are refused.");
         sb.AppendLine();
         sb.AppendLine("NO NETWORK PORT: the page is shown at a private address inside this window and every");
         sb.AppendLine("request is answered by the program itself. Developer tools are off, and the app will not");

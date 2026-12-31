@@ -95,7 +95,7 @@ try {
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
     $url = "http://127.0.0.1:$port/$token/viewer.html"
-    $types = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'
+    $types = @{ '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.mjs' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'
                 '.woff2' = 'font/woff2'; '.png' = 'image/png'; '.ico' = 'image/x-icon'; '.svg' = 'image/svg+xml'; '.json' = 'application/json' }
 
     $edgeArgs = @('--headless=new', "--user-data-dir=$profileDir", '--no-first-run', '--no-default-browser-check',
