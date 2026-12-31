@@ -422,6 +422,7 @@ function buildList() {
   buildToolbarTypeToggles();
   updateFolderResultFilter();
   updateMailInboxButton();
+  updateCodeMapButton();
   fileList.innerHTML = '';
   for (const p of mdPaths) {
     if (folderSearchOnly && !folderSearchPaths.has(key(p))) continue;
@@ -1565,13 +1566,13 @@ function renderCsvGraph(s) {
 }
 
 function renderCsvNetwork(s) {
-  const make = csvMake, options = csvGraphOptions;
+  const make = csvMake, options = s.map?.options || csvGraphOptions;
   const view = make('div', 'csv-view'), bar = make('div', 'csv-bar');
   const button = (text, action, active = false) => {
     const b = make('button', 'csv-btn' + (active ? ' on' : ''), text);
     b.type = 'button'; b.addEventListener('click', action); return b;
   };
-  bar.append(button('▦ Table', () => { options.graph = false; buildCsvView(); }),
+  if (!s.map) bar.append(button('▦ Table', () => { options.graph = false; buildCsvView(); }),
     button('▤ Connections', () => { options.layout = 'connections'; renderCsvGraph(s); }),
     button('◇ Network', () => {}, true));
   const info = make('p', 'csv-info');
@@ -1589,7 +1590,7 @@ function renderCsvNetwork(s) {
   side.append(search, matches, detail);
   surface.append(canvas, side);
   let nodes = [], edges = [], selected = null, width = 1, height = 1, scale = 1, tx = 0, ty = 0;
-  let frame = 0, dragging = null, pointer = null, ticks = 0;
+  let touched = false, frame = 0, dragging = null, pointer = null, ticks = 0;
   const choose = (label, field, optional) => {
     const wrap = make('label', 'csv-option', label + ' '), select = make('select', 'csv-btn');
     if (optional) { const o = make('option', '', 'None'); o.value = '-1'; select.append(o); }
@@ -1598,7 +1599,9 @@ function renderCsvNetwork(s) {
     select.addEventListener('change', () => { options[field] = Number(select.value); load(); });
     wrap.append(select); bar.append(wrap);
   };
+  if (!s.map) {
   choose('From', 'from', false); choose('To', 'to', false); choose('Edge label', 'label', true);
+  }
   const layoutLabel = make('label', 'csv-option', 'Layout ');
   const layoutSelect = make('select', 'csv-btn');
   for (const [value, label] of [['hierarchical', 'Hierarchical'], ['circular', 'Circular'], ['radial', 'Radial'], ['network', 'Network']]) {
@@ -1691,6 +1694,7 @@ function renderCsvNetwork(s) {
     paint();
   }
   function zoomAt(factor, x, y) {
+    touched = !!s.map;                 // the map stops refitting itself once someone moves it
     const next = Math.max(.08, Math.min(5, scale * factor));
     tx = x - (x - tx) * next / scale; ty = y - (y - ty) * next / scale; scale = next; paint();
   }
@@ -1699,34 +1703,48 @@ function renderCsvNetwork(s) {
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, width, height);
     ctx.translate(tx, ty); ctx.scale(scale, scale);
+    const k = s.map ? 1 / scale : 1;      // the code map keeps circles, arrows and names the same size at every zoom
     const neighbors = new Set();
     if (selected) for (const e of edges) { if (e.a === selected) neighbors.add(e.b); if (e.b === selected) neighbors.add(e.a); }
     for (const e of edges) {
       const active = !selected || e.a === selected || e.b === selected;
-      ctx.globalAlpha = active ? .8 : .12; ctx.strokeStyle = active && selected ? '#0284c7' : '#8495aa';
-      ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = active && selected ? 2 : 1.1;
+      ctx.globalAlpha = !active ? .12 : s.map && !selected && edges.length > 60 ? .4 : .8; ctx.strokeStyle = active && selected ? '#0284c7' : '#8495aa';
+      ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = (active && selected ? 2 : 1.1) * k;
       const a = e.a, b = e.b;
       if (a === b) { ctx.beginPath(); ctx.arc(a.x + 9, a.y - 9, 13, .2, Math.PI * 2); ctx.stroke(); continue; }
-      const angle = Math.atan2(b.y - a.y, b.x - a.x), r = 8;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x), r = (8 + (b.size || 0)) * k;
       const x = b.x - Math.cos(angle) * r, y = b.y - Math.sin(angle) * r;
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(x, y); ctx.stroke();
-      if (scale > .35) {
+      if (scale > .35 || s.map) {
         ctx.beginPath(); ctx.moveTo(x, y);
-        ctx.lineTo(x - 7 * Math.cos(angle - .45), y - 7 * Math.sin(angle - .45));
-        ctx.lineTo(x - 7 * Math.cos(angle + .45), y - 7 * Math.sin(angle + .45)); ctx.closePath(); ctx.fill();
+        ctx.lineTo(x - 7 * k * Math.cos(angle - .45), y - 7 * k * Math.sin(angle - .45));
+        ctx.lineTo(x - 7 * k * Math.cos(angle + .45), y - 7 * k * Math.sin(angle + .45)); ctx.closePath(); ctx.fill();
       }
-      if (selected && active && e.label && scale > .6) {
+      if (selected && active && e.label && scale > .6 && !s.map) {
         ctx.font = '11px Segoe UI'; ctx.fillText(e.label.slice(0, 40), (a.x + b.x) / 2, (a.y + b.y) / 2 - 4);
       }
     }
     for (const n of nodes) {
       const active = !selected || n === selected || neighbors.has(n);
       ctx.globalAlpha = active ? 1 : .25;
-      ctx.fillStyle = n === selected ? '#ea580c' : neighbors.has(n) ? '#0d9488' : '#0284c7';
-      ctx.beginPath(); ctx.arc(n.x, n.y, n === selected ? 9 : 6, 0, Math.PI * 2); ctx.fill();
-      if ((scale > .55 && nodes.length < 65) || selected === n || neighbors.has(n) || scale > 1.6) {
+      ctx.fillStyle = n === selected ? '#ea580c' : s.map ? s.map.color(n.name) : neighbors.has(n) ? '#0d9488' : '#0284c7';
+      ctx.beginPath(); ctx.arc(n.x, n.y, ((n === selected ? 9 : 6) + (n.size || 0)) * k, 0, Math.PI * 2); ctx.fill();
+      if (!s.map && ((scale > .55 && nodes.length < 65) || selected === n || neighbors.has(n) || scale > 1.6)) {
         ctx.font = '12px Segoe UI'; ctx.fillStyle = getComputedStyle(canvas).color || '#334155';
         ctx.fillText(n.name.length > 35 ? n.name.slice(0, 34) + '…' : n.name, n.x + 10, n.y + 4);
+      }
+    }
+    if (s.map) {                   // names in order of importance; one that would cover another is left out
+      const placed = [], ink = getComputedStyle(canvas).color || '#334155', paper = getComputedStyle(canvas.closest('dialog') || document.body).backgroundColor;
+      const rank = n => n === selected ? 1e9 : (neighbors.has(n) ? 1e6 : 0) + (n.used || 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.font = '12px Segoe UI'; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+      for (const n of [...nodes].sort((a, b) => rank(b) - rank(a))) {
+        if (selected && n !== selected && !neighbors.has(n)) break;
+        const full = s.map.short(n.name), text = full.length > 35 ? full.slice(0, 34) + '…' : full;
+        const x = n.x * scale + tx + 9 + (n.size || 0), y = n.y * scale + ty, w = ctx.measureText(text).width;
+        if (x > width || x + w < 0 || y < 0 || y > height || placed.some(p => x < p.x + p.w + 4 && p.x < x + w + 4 && Math.abs(y - p.y) < 14)) continue;
+        placed.push({ x, y, w });
+        ctx.globalAlpha = 1; ctx.strokeStyle = paper; ctx.strokeText(text, x, y + 4); ctx.fillStyle = ink; ctx.fillText(text, x, y + 4);
       }
     }
     ctx.globalAlpha = 1; zoomText.textContent = Math.round(scale * 100) + '%';
@@ -1735,27 +1753,28 @@ function renderCsvNetwork(s) {
     const strength = 1 - ticks / 180;
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j]; let dx = b.x - a.x, dy = b.y - a.y;
-      const d2 = Math.max(25, dx * dx + dy * dy), f = 950 * strength / d2;
+      const d2 = Math.max(25, dx * dx + dy * dy), f = (s.map ? 1500 : 950) * strength / d2;
       if (!dx && !dy) dx = 1;
       a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
     }
     for (const e of edges) {
       const a = e.a, b = e.b, dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
-      const f = (d - 65) * .018 * strength / d;
+      const f = (d - (s.map ? 80 : 65)) * .018 * strength / d;
       a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
     }
     for (const n of nodes) {
-      n.vx = (n.vx - n.x * .001 * strength) * .75; n.vy = (n.vy - n.y * .001 * strength) * .75;
+      const pull = (s.map ? .02 : .001) * strength;
+      n.vx = (n.vx - n.x * pull) * .75; n.vy = (n.vy - n.y * pull) * .75;
       if (n !== dragging) { n.x += Math.max(-12, Math.min(12, n.vx)); n.y += Math.max(-12, Math.min(12, n.vy)); }
     }
   }
   function animate() {
-    cancelAnimationFrame(frame); ticks = 0;
+    cancelAnimationFrame(frame); ticks = 0; touched = false;
     const step = () => {
       if (!view.isConnected) return;
-      simulate(); ticks++; paint();
+      simulate(); ticks++; if (s.map && !touched) fit(); else paint();
       if (ticks < 180) frame = requestAnimationFrame(step);
-      else fit();
+      else if (!touched) fit();
     };
     frame = requestAnimationFrame(step);
   }
@@ -1763,6 +1782,7 @@ function renderCsvNetwork(s) {
     selected = n; detail.replaceChildren();
     if (!n) { detail.append(make('p', '', 'Select a node to explore its connections.')); paint(); return; }
     detail.append(make('strong', '', n.name), button('Clear selection', () => select(null)));
+    if (s.map?.path(n.name)) detail.append(button('Open file', () => s.map.open(s.map.path(n.name))));
     const related = edges.filter(e => e.a === n || e.b === n);
     detail.append(make('p', '', plural(related.length, 'connection')));
     for (const e of related.slice(0, 100)) {
@@ -1782,7 +1802,7 @@ function renderCsvNetwork(s) {
   const point = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   canvas.addEventListener('wheel', e => { e.preventDefault(); const [x,y] = point(e); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, x, y); }, { passive: false });
   canvas.addEventListener('pointerdown', e => {
-    const [x,y] = point(e); pointer = { x,y, moved: false }; dragging = locate(x,y); canvas.setPointerCapture(e.pointerId);
+    touched = !!s.map; const [x,y] = point(e); pointer = { x,y, moved: false }; dragging = locate(x,y); canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
     if (!pointer) return;
@@ -1804,7 +1824,7 @@ function renderCsvNetwork(s) {
     matches.replaceChildren();
     const q = search.value.trim().toLocaleLowerCase(); if (!q) return;
     for (const n of nodes.filter(n => n.name.toLocaleLowerCase().includes(q)).slice(0, 20)) {
-      matches.append(button(n.name, () => { select(n); tx = width/2 - n.x*scale; ty = height/2 - n.y*scale; paint(); matches.replaceChildren(); }));
+      matches.append(button(n.name, () => { touched = !!s.map; select(n); tx = width/2 - n.x*scale; ty = height/2 - n.y*scale; paint(); matches.replaceChildren(); }));
     }
     if (!matches.childNodes.length) matches.append(make('p', '', 'No matching nodes.'));
   });
@@ -1823,10 +1843,15 @@ function renderCsvNetwork(s) {
       for (const name of [a,b]) if (!map.has(name)) map.set(name, { name });
       edges.push({ a: map.get(a), b: map.get(b), label: options.label < 0 ? '' : (row[options.label] || '').trim() });
     }
-    nodes = [...map.values()]; selected = null; matches.replaceChildren(); search.value = ''; arrange();
+    nodes = [...map.values()];
+    if (s.map) {                   // files that many others use are drawn larger
+      for (const e of edges) e.b.used = (e.b.used || 0) + 1;
+      for (const n of nodes) n.size = Math.min(9, Math.sqrt(n.used || 0) * 1.6);
+    }
+    selected = null; matches.replaceChildren(); search.value = ''; arrange();
     info.textContent = plural(nodes.length, 'node') + ' · ' + plural(edges.length, 'edge') +
       (omitted ? ' · ' + fmt(omitted) + ' rows omitted (empty endpoints or limit)' : '') +
-      ' · ' + fmt(filtered.length) + ' filtered rows of ' + fmt(s.data.length) +
+      (s.map ? '' : ' · ' + fmt(filtered.length) + ' filtered rows of ' + fmt(s.data.length)) +
       ' · Limit 400 nodes and 1,500 edges. Drag to pan or move nodes. Scroll to zoom.';
     select(null); resize();
   }
@@ -1838,7 +1863,7 @@ function renderCsvNetwork(s) {
     return { nodes: visible.map(n => ({ name: n.name })), edges: edges.filter(e => names.has(e.a.name) && names.has(e.b.name))
       .map(e => ({ from: e.a.name, to: e.b.name, label: e.label })), positions };
   });
-  view.append(bar, exportBar, filters, info, surface); (s.host || output).replaceChildren(view);
+  if (s.map) view.append(bar, surface, info, filters, exportBar); else view.append(bar, exportBar, filters, info, surface); (s.host || output).replaceChildren(view);
   const observer = new ResizeObserver(() => { if (!view.isConnected) { observer.disconnect(); cancelAnimationFrame(frame); return; } resize(); });
   observer.observe(canvas); load();
 }
@@ -7002,6 +7027,268 @@ mailDlg.querySelectorAll('th[data-sort] button').forEach(b => b.addEventListener
   mailSort = { by, dir: mailSort.by === by ? -mailSort.dir : ['time', 'warnings', 'files'].includes(by) ? -1 : 1 };
   mailRender();
 }));
+
+// ---------------------------------------------------------------- Code map: how the code files of a folder connect
+// Files are read as text and never run. Connections come from import, include and script statements; C# and Java name
+// types rather than files, so there a file is linked to the files that declare the types it mentions.
+const CODE_MAP_MAX_FILES = 2000, CODE_MAP_MAX_BYTES = 1024 * 1024, CODE_MAP_MAX_NODES = 400;
+const CODE_LANGS = {
+  js: { name: 'JavaScript / TypeScript', color: '#b7791f', exts: ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue'] },
+  css: { name: 'CSS', color: '#7c3aed', exts: ['css', 'scss', 'less'] },
+  html: { name: 'HTML', color: '#dc2626', exts: ['html', 'htm'] },
+  py: { name: 'Python', color: '#2563eb', exts: ['py'] },
+  cs: { name: 'C#', color: '#15803d', exts: ['cs'] },
+  java: { name: 'Java', color: '#c2410c', exts: ['java'] },
+  c: { name: 'C / C++', color: '#475569', exts: ['c', 'h', 'cpp', 'hpp', 'cc'] },
+  ps: { name: 'PowerShell', color: '#0891b2', exts: ['ps1', 'psm1'] }
+};
+const CODE_LANG_OF = new Map(Object.entries(CODE_LANGS).flatMap(([id, l]) => l.exts.map(e => [e, id])));
+const codeLang = path => CODE_LANG_OF.get(extOf(path)) || null;
+const codeMapPaths = () => mdPaths.filter(p => codeLang(p) && !SKIP_DIRS.test(p));
+
+// Comments become spaces, so a commented-out import is not a connection. Strings stay unless dropStrings is set.
+function codeWithoutComments(text, lang, dropStrings = false) {
+  if (lang === 'css') return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^[ \t]*\/\/.*$/gm, '');
+  if (lang === 'ps') return text.replace(/<#[\s\S]*?#>/g, ' ').replace(/^[ \t]*#.*$/gm, '');
+  if (lang === 'py') return text.replace(/("""|''')[\s\S]*?\1|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|#[^\n]*/g, ' ');
+  return text.replace(/"""[\s\S]*?"""|@"(?:[^"]|"")*"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    m => m[0] === '/' || dropStrings ? ' ' : m);
+}
+
+// What one file asks for: { local: [address], external: [name], python: [{ module, names }] } (addresses as written).
+function codeRequests(text, lang) {
+  const local = [], external = [], python = [];
+  const all = (re, s, use) => { for (const m of s.matchAll(re)) use(m); };
+  const code = lang === 'html' ? '' : codeWithoutComments(text, lang);
+  const js = s => {
+    const add = a => (/^\.{0,2}\//.test(a) || a === '.' || a === '..' ? local : external).push(a);
+    all(/(?:^|[;}])\s*(?:import|export)\b(?:[\w$*\s{},]{0,4000}?\bfrom)?\s*(['"])([^'"\n]+)\1/gm, s, m => add(m[2]));
+    all(/(?:^|[^\w$.])(?:import|require)\s*\(\s*(['"])([^'"\n]+)\1\s*\)/gm, s, m => add(m[2]));
+  };
+  if (lang === 'js') js(code);
+  else if (lang === 'css') {
+    all(/@(?:import|use|forward)\s+(?:\([^)]*\)\s*)?(?:url\(\s*)?["']?([^"'()\s;]+)/g, code, m => (/^(?:[a-z]+:|\/\/)/i.test(m[1]) ? external : local).push(m[1]));
+  } else if (lang === 'html') {
+    const doc = new DOMParser().parseFromString(text, 'text/html');       // inert: nothing loads or runs
+    const add = (el, name) => { const v = (el.getAttribute(name) || '').trim(); if (v && !v.startsWith('#') && !/^(data|javascript|mailto|tel|blob):/i.test(v)) (/^(?:[a-z]+:|\/\/)/i.test(v) ? external : local).push(v); };
+    doc.querySelectorAll('script[src]').forEach(el => add(el, 'src'));
+    doc.querySelectorAll('link[rel~="stylesheet" i][href], link[rel~="modulepreload" i][href]').forEach(el => add(el, 'href'));
+    doc.querySelectorAll('a[href]').forEach(el => { if (/^(?!\w+:|\/\/)[^?#]+\.html?([?#]|$)/i.test(el.getAttribute('href').trim())) add(el, 'href'); });
+    doc.querySelectorAll('script:not([src])').forEach(el => js(codeWithoutComments(el.textContent, 'js')));
+  } else if (lang === 'py') {
+    all(/^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]*(\([^)]*\)|[^\n;]+)/gm, code, m =>
+      python.push({ module: m[1], names: m[2].replace(/[()\\]/g, ' ').split(',').map(n => n.trim().split(/\s+/)[0]).filter(Boolean) }));
+    all(/^[ \t]*import[ \t]+([^\n;]+)/gm, code, m => m[1].split(',').forEach(n => { const name = n.trim().split(/\s+/)[0]; if (/^[\w.]+$/.test(name)) python.push({ module: name, names: [] }); }));
+  } else if (lang === 'c') {
+    all(/^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)/gm, code, m => (m[1] ? local : external).push(m[1] || m[2]));
+  } else if (lang === 'ps') {
+    const add = a => local.push(a.trim().replace(/^\$PSScriptRoot[\\/]/i, './').replace(/\\/g, '/'));
+    all(/(?:^|[;{|(])[ \t]*(?:\.|&|Import-Module)[ \t]+["']?([^"'\n;|$]*(?:\$PSScriptRoot[^"'\n;|$]*)?\.psm?1)\b/gim, code, m => add(m[1]));
+    all(/Join-Path[ \t]+\$PSScriptRoot[ \t]+["']([^"'\n]+\.psm?1)["']/gi, code, m => add('./' + m[1]));
+  }
+  return { local, external, python };
+}
+
+// Types a C# or Java file declares, the namespaces it can see, and every name it mentions.
+function codeTypes(text, lang) {
+  const code = codeWithoutComments(text, lang, true), list = re => [...code.matchAll(re)].map(m => m[1]);
+  return {
+    types: [...new Set(list(/(?<![.\w])(?:class|struct|interface|enum|record(?:\s+(?:class|struct))?)\s+([A-Za-z_]\w*)/g).filter(t => !['where', 'class', 'struct'].includes(t)))],
+    spaces: list(lang === 'cs' ? /\bnamespace\s+([\w.]+)/g : /^\s*package\s+([\w.]+)\s*;/gm),
+    uses: list(lang === 'cs' ? /\busing\s+(?:static\s+|\w+\s*=\s*)?([\w.]+)\s*;/g : /^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/gm),
+    global: lang === 'cs' ? list(/\bglobal\s+using\s+(?:static\s+)?([\w.]+)\s*;/g) : [],
+    words: new Set(code.match(/[A-Za-z_]\w*/g) || [])
+  };
+}
+
+async function scanCodeMap(alive = () => true, progress = () => {}) {
+  const all = codeMapPaths(), files = [], skipped = all.slice(CODE_MAP_MAX_FILES).map(path => ({ path, reason: 'Over the limit of ' + fmt(CODE_MAP_MAX_FILES) + ' files' }));
+  const paths = all.slice(0, CODE_MAP_MAX_FILES), known = new Map(all.map(p => [key(p), p]));
+  const root = source === 'app' ? repoRoot : (paths.length ? rootOf(paths[0]) : '');
+  const edges = new Map(), external = new Map(), missing = [], typed = [];
+  const connect = (from, to, label) => {
+    if (key(from) === key(to)) return;
+    const id = from + '\n' + to; let e = edges.get(id);
+    if (!e) edges.set(id, e = { from, to, labels: new Set() });
+    if (label) e.labels.add(label);
+  };
+  const outside = (path, name) => { if (!external.has(name)) external.set(name, new Set()); external.get(name).add(path); };
+  // The first file that exists for an address, trying the endings the language allows to leave out.
+  const find = (path, href, lang) => {
+    const target = dependencyTarget(path, href, root);
+    if (target === null) return null;
+    const at = p => known.get(key(p)), tries = [target];
+    if (lang === 'js' || lang === 'html') {
+      const exts = ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'vue'];
+      if (/\.[cm]?jsx?$/i.test(target)) tries.push(target.replace(/\.([cm]?)jsx?$/i, '.ts'), target.replace(/\.jsx?$/i, '.tsx'));      // TypeScript imports name the .js file
+      if (lang === 'js') tries.push(...exts.map(e => target + '.' + e), ...exts.map(e => target + '/index.' + e));
+    } else if (lang === 'css') {
+      const part = dirOf(target) + '_' + target.slice(dirOf(target).length);
+      tries.push(...['scss', 'css', 'less'].flatMap(e => [target + '.' + e, part + '.' + e]), part);
+    }
+    return tries.map(at).find(Boolean) || null;
+  };
+  const byName = new Map();
+  for (const p of all) { const n = key(p).split('/').pop(); byName.set(n, [...(byName.get(n) || []), p]); }
+
+  for (const [i, path] of paths.entries()) {
+    if (!alive()) return null;
+    progress(i + 1, paths.length);
+    const lang = codeLang(path), text = await readFolderSearchText(path, CODE_MAP_MAX_BYTES);
+    if (text === null) { skipped.push({ path, reason: 'Larger than 1 MB or unavailable' }); continue; }
+    files.push(path);
+    if (lang === 'cs' || lang === 'java') { typed.push({ path, lang, ...codeTypes(text, lang) }); continue; }
+    const want = codeRequests(text, lang);
+    want.external.forEach(name => outside(path, lang === 'js' ? name.split('/').slice(0, name[0] === '@' ? 2 : 1).join('/') : /^(?:https?:)?\/\//i.test(name) ? siteOf(name.replace(/^\/\//, 'https://')) : name));
+    for (const href of want.local) {
+      let to = find(path, href, lang);
+      if (!to && lang === 'c') {              // other include folders: only when the name fits exactly one file
+        const same = (byName.get(key(href).split('/').pop()) || []).filter(p => ('/' + key(p)).endsWith('/' + key(href).replace(/^(\.\.?\/)+/, '')));
+        if (same.length === 1) to = same[0];
+      }
+      if (to) connect(path, to, lang === 'c' ? 'include' : lang === 'html' ? 'loads' : 'import');
+      else if (!/\.(?!(?:[cm]?[jt]sx?|vue|s?css|less|html?|h|hpp|ps1|psm1)$)[a-z]\w{0,5}$/i.test(href.split(/[?#]/)[0])) missing.push({ path, reason: 'uses ' + href.slice(0, 200) });
+    }
+    for (const { module, names } of want.python) {
+      const dots = /^\.*/.exec(module)[0].length, parts = module.slice(dots).split('.').filter(Boolean);
+      const bases = [];
+      let dir = dirOf(path);
+      if (dots) { for (let n = 1; n < dots; n++) dir = dirOf(dir.slice(0, -1)); bases.push(dir); }
+      else for (;;) { bases.push(dir); if (!dir || key(dir) === key(root + '/') || key(dir).length <= key(root).length) break; dir = dirOf(dir.slice(0, -1)); }
+      const file = p => known.get(key(p + '.py')) || known.get(key(p + '/__init__.py'));
+      let found = false;
+      for (const base of bases) {
+        const here = base + parts.join('/');
+        for (const n of names) { const sub = file(parts.length ? here + '/' + n : base + n); if (sub) { connect(path, sub, 'import'); found = true; } }
+        const mod = parts.length ? file(here) : dots ? known.get(key(base + '__init__.py')) : null;
+        if (mod && !(found && /__init__\.py$/i.test(mod))) { connect(path, mod, 'import'); found = true; }
+        if (found) break;
+      }
+      if (!found) { if (dots) missing.push({ path, reason: 'uses ' + module }); else outside(path, parts[0]); }
+    }
+    if (i % 50 === 49) await new Promise(r => setTimeout(r));
+  }
+
+  for (const lang of ['cs', 'java']) {
+    const group = typed.filter(f => f.lang === lang), declared = new Map(), spaces = new Set(group.flatMap(f => f.spaces));
+    const everywhere = group.flatMap(f => f.global);
+    for (const f of group) for (const t of f.types) declared.set(t, [...(declared.get(t) || []), f]);
+    for (const f of group) {
+      const uses = new Set([...f.uses, ...everywhere]);
+      const sees = (d, type) => {
+        const space = d.spaces[0] || '';
+        if (lang === 'java') return space === (f.spaces[0] || '') || uses.has(space + '.*') || uses.has((space ? space + '.' : '') + type);
+        return !space || d.spaces.some(s => uses.has(s) || f.spaces.some(own => own === s || own.startsWith(s + '.')));
+      };
+      for (const word of f.words) {
+        const where = declared.get(word);
+        if (!where || where.includes(f)) continue;
+        const seen = where.filter(d => sees(d, word));
+        if (seen.length && seen.length <= 5) seen.forEach(d => connect(f.path, d.path, word));      // a partial class can span files
+      }
+      for (const u of uses) {
+        const inFolder = lang === 'cs' ? spaces.has(u) || [...spaces].some(s => u.startsWith(s + '.')) : [...spaces].some(s => u.startsWith(s + '.'));
+        if (!inFolder) outside(f.path, u);
+      }
+    }
+  }
+  const label = e => { const l = [...e.labels]; return l.slice(0, 3).join(', ') + (l.length > 3 ? ' +' + (l.length - 3) : ''); };
+  return { root, files, skipped, missing, external, edges: [...edges.values()].map(e => ({ from: e.from, to: e.to, label: label(e) })) };
+}
+
+// Groups of files that lead back to each other (Kosaraju's method, without recursion).
+function codeCycles(files, edges) {
+  const next = new Map(files.map(f => [f, []])), prev = new Map(files.map(f => [f, []]));
+  for (const e of edges) { next.get(e.from)?.push(e.to); prev.get(e.to)?.push(e.from); }
+  const order = [], seen = new Set(), groups = [];
+  for (const start of files) {
+    if (seen.has(start)) continue;
+    seen.add(start);
+    const stack = [[start, 0]];
+    while (stack.length) {
+      const top = stack[stack.length - 1], to = next.get(top[0])[top[1]++];
+      if (to === undefined) { order.push(top[0]); stack.pop(); } else if (!seen.has(to) && next.has(to)) { seen.add(to); stack.push([to, 0]); }
+    }
+  }
+  const done = new Set();
+  for (const start of order.reverse()) {
+    if (done.has(start)) continue;
+    const group = [start]; done.add(start);
+    for (let i = 0; i < group.length; i++) for (const p of prev.get(group[i])) if (!done.has(p)) { done.add(p); group.push(p); }
+    if (group.length > 1) groups.push(group.sort());
+  }
+  return groups;
+}
+
+const codeMapEl = name => document.getElementById('codeMap' + name);
+const codeMapDlg = codeMapEl('Dlg');
+let codeMapRun = 0, codeMapData = null;
+function updateCodeMapButton() { codeMapEl('Btn').hidden = codeMapPaths().length < 2; }
+const codeMapName = p => { const root = codeMapData?.root ? codeMapData.root.replace(/\/?$/, '/') : ''; return root && key(p).startsWith(key(root)) ? p.slice(root.length) : p; };
+
+function renderCodeMap() {
+  const host = codeMapEl('Host'), lists = codeMapEl('Lists'), data = codeMapData;
+  host.replaceChildren(); lists.replaceChildren();
+  if (!data) return;
+  const lang = codeMapEl('Lang').value, folders = codeMapEl('Show').value === 'folders', packages = codeMapEl('External').checked;
+  const files = data.files.filter(p => lang === 'all' || codeLang(p) === lang), shown = new Set(files);
+  const links = data.edges.filter(e => shown.has(e.from) && shown.has(e.to));
+  const node = p => folders ? codeMapName(dirOf(p)).replace(/\/$/, '') || '(top folder)' : codeMapName(p);
+  const rows = new Map(), paths = new Map(files.map(p => [codeMapName(p), p]));
+  const add = (from, to, label) => { if (from === to) return; const id = from + '\n' + to, r = rows.get(id); if (r) r.count++; else rows.set(id, { from, to, label, count: 1 }); };
+  links.forEach(e => add(node(e.from), node(e.to), e.label));
+  if (packages) for (const [name, users] of data.external) for (const p of users) if (shown.has(p)) add(node(p), '📦 ' + name, 'package');
+  const table = [...rows.values()].map(r => [r.from, r.to, folders ? plural(r.count, 'connection') : r.label]);
+  const linked = new Set(links.flatMap(e => [e.from, e.to])), alone = files.filter(p => !linked.has(p)), cycles = codeCycles(files, links);
+  codeMapEl('Status').textContent = plural(files.length, 'code file') + ' · ' + plural(links.length, 'connection') +
+    (alone.length ? ' · ' + fmt(alone.length) + ' not connected' : '') + (data.skipped.length ? ' · ' + fmt(data.skipped.length) + ' not read' : '');
+  const open = p => { codeMapDlg.close(); openDoc(p); };
+  const list = (title, items, row) => {
+    if (!items.length) return;
+    const box = csvMake('details', 'csv-analysis'); box.append(csvMake('summary', '', title + ' · ' + fmt(items.length)));
+    items.slice(0, 200).forEach(i => box.append(row(i)));
+    if (items.length > 200) box.append(csvMake('p', '', 'And ' + fmt(items.length - 200) + ' more.'));
+    lists.append(box);
+  };
+  const fileButton = p => { const b = csvMake('button', 'csv-btn', codeMapName(p)); b.type = 'button'; b.addEventListener('click', () => open(p)); return b; };
+  list('Circular connections', cycles, g => csvMake('p', '', g.slice(0, 12).map(codeMapName).join(' ⇄ ') + (g.length > 12 ? ' and ' + (g.length - 12) + ' more' : '')));
+  list('Files not connected', alone, p => { const d = csvMake('p'); d.append(fileButton(p)); return d; });
+  list('Named files not found', data.missing.filter(m => shown.has(m.path)), m => csvMake('p', '', codeMapName(m.path) + ' ' + m.reason));
+  list('Not read', data.skipped, m => csvMake('p', '', codeMapName(m.path) + ' · ' + m.reason));
+  if (!table.length) { host.append(csvMake('p', '', files.length ? 'No connections found between these files.' : 'No code files of this kind.')); return; }
+  const nodes = new Set(table.flatMap(r => [r[0], r[1]]));
+  if (nodes.size > CODE_MAP_MAX_NODES || table.length > 1500) host.append(csvMake('p', 'mail-warn', 'Too large to draw completely: the first ' + fmt(CODE_MAP_MAX_NODES) + ' nodes are shown. Choose one language, or show folders.'));
+  const graph = csvMake('div'); host.append(graph);
+  renderCsvNetwork({ head: ['File', 'Uses', 'How'], data: table, path: 'code-map', host: graph,
+    map: { options: { from: 0, to: 1, label: 2, arrangement: 'network' }, path: name => paths.get(name) || null, open,
+           short: name => folders || name.startsWith('📦') ? name : name.split('/').slice(/(^|\/)(__init__|index)\.\w+$/.test(name) ? -2 : -1).join('/'),
+           color: name => name.startsWith('📦') ? '#9ca3af' : folders ? '#0284c7' : CODE_LANGS[codeLang(name)]?.color || '#0284c7' } });
+}
+
+async function buildCodeMap() {
+  const run = ++codeMapRun;
+  codeMapData = null; renderCodeMap();
+  codeMapEl('Scan').disabled = true; codeMapEl('Cancel').disabled = false;
+  let data;
+  try { data = await scanCodeMap(() => run === codeMapRun, (n, all) => { if (run === codeMapRun) codeMapEl('Status').textContent = 'Reading ' + fmt(n) + ' of ' + fmt(all) + ' files…'; }); }
+  catch (e) { if (run === codeMapRun) codeMapEl('Status').textContent = 'The code map could not be built: ' + e.message; }
+  if (run !== codeMapRun) return;
+  codeMapEl('Scan').disabled = false; codeMapEl('Cancel').disabled = true;
+  if (!data) return;
+  codeMapData = data;
+  const select = codeMapEl('Lang'), langs = Object.keys(CODE_LANGS).filter(id => data.files.some(p => codeLang(p) === id)), was = select.value;
+  select.replaceChildren(new Option('All languages', 'all'), ...langs.map(id => new Option(CODE_LANGS[id].name, id)));
+  select.value = langs.includes(was) ? was : 'all';
+  codeMapEl('Legend').replaceChildren(...langs.map(id => { const s = csvMake('span', 'code-map-key', CODE_LANGS[id].name), dot = csvMake('i'); dot.style.background = CODE_LANGS[id].color; s.prepend(dot); return s; }));
+  codeMapEl('Show').value = new Set(data.edges.flatMap(e => [e.from, e.to])).size > CODE_MAP_MAX_NODES ? 'folders' : 'files';
+  renderCodeMap();
+}
+codeMapEl('Btn').addEventListener('click', () => { codeMapDlg.showModal(); buildCodeMap(); });
+codeMapEl('Close').addEventListener('click', () => codeMapDlg.close());
+codeMapDlg.addEventListener('close', () => { if (!codeMapDlg.open) { codeMapRun++; codeMapData = null; renderCodeMap(); } });
+codeMapEl('Scan').addEventListener('click', buildCodeMap);
+codeMapEl('Cancel').addEventListener('click', () => { codeMapRun++; codeMapEl('Scan').disabled = false; codeMapEl('Cancel').disabled = true; codeMapEl('Status').textContent = 'Stopped. Choose Refresh to build the map.'; });
+for (const name of ['Show', 'Lang', 'External']) codeMapEl(name).addEventListener('change', renderCodeMap);
 
 // Folder dashboard reuses the document checks without changing the open document or origin state.
 const securityDlg = document.getElementById('securityDashDlg');

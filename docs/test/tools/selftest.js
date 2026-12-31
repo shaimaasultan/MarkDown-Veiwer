@@ -670,6 +670,65 @@
     return problems;
   }
 
+  // Code map: which file uses which, for each language, and what must not count.
+  async function checkCodeMap() {
+    const problems = [], $ = id => document.getElementById(id);
+    const until = async (test, what) => { for (let i = 0; i < 200; i++) { if (test()) return true; await sleep(50); } problems.push('timed out: ' + what); return false; };
+    const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(what + ': ' + JSON.stringify(got)); };
+    const files = {
+      'web/index.html': '<script src="app.js?v=2"></scr' + 'ipt><script src="https://cdn.example/x.js"></scr' + 'ipt><link rel="stylesheet" href="css/main.css"><a href="about.html">About</a><script>window.PWN="map"</scr' + 'ipt><img src="missing.png">',
+      'web/about.html': '<script type="module">import { a } from "./lib/util.js";</scr' + 'ipt>',
+      'web/app.js': 'import React from "react";\nimport {\n  one,\n  two\n} from "./lib/util.js";\nexport * from "./lib";\n// import "./unused.js"\n/* require("./unused.js") */\nconst b = require("./broken");\nconst s = "import x from \\"./unused.js\\"";\nimport("./lazy.ts"); window.PWN = "map";',
+      'web/lib/util.js': 'export const one = 1;', 'web/lib/index.js': 'import "@scope/pkg/deep"; import "./util.js"; import "../app.js";',
+      'web/lazy.ts': 'import type { T } from "./lib/util.js";', 'web/unused.js': 'let a;',
+      'web/css/main.css': '@import url("base.css"); /* @import "old.css"; */ @import "https://fonts.example/a.css";', 'web/css/base.css': 'a{}',
+      'py/main.py': 'import os, pkg.tools as t\nfrom pkg import (\n  models,\n  views)\n# import pkg.dead\n"""\nimport pkg.dead\n"""', 'py/pkg/__init__.py': '', 'py/pkg/tools.py': 'from . import models\nfrom .views import show',
+      'py/pkg/models.py': '', 'py/pkg/views.py': 'from ..other import x', 'py/pkg/dead.py': '',
+      'cs/Program.cs': 'using System.Linq;\nusing Shop.Data;\nnamespace Shop { class Program { Store s; Hidden h; string t = "Invoice"; /* Invoice */ } }',
+      'cs/Store.cs': 'namespace Shop.Data { public partial class Store { Order o; } }', 'cs/Store.More.cs': 'namespace Shop.Data { public partial class Store { } }', 'cs/Order.cs': 'namespace Shop.Data; record Order(int Id);',
+      'cs/Hidden.cs': 'namespace Other.Place; class Hidden {}', 'cs/Invoice.cs': 'namespace Shop; class Invoice {}',
+      'java/App.java': 'package app;\nimport app.model.User;\nimport java.util.List;\nclass App { User u; Helper h; Secret s; }', 'java/Helper.java': 'package app; class Helper {}', 'java/model/User.java': 'package app.model; public class User {}', 'java/model/Secret.java': 'package app.model; class Secret {}',
+      'c/main.c': '#include <stdio.h>\n#include "util.h"\n#include "gone.h"\n//#include "dead.h"', 'c/include/util.h': '', 'c/dead.h': '',
+      'ps/run.ps1': '. "$PSScriptRoot\\common.ps1"\n# . .\\dead.ps1\n& (Join-Path $PSScriptRoot "tools.ps1")', 'ps/common.ps1': '', 'ps/tools.ps1': '', 'ps/dead.ps1': '' };
+    loadEntries([{ path: 'P/one.js', file: new File(['1'], 'one.js') }]); await sleep(100);
+    if (getComputedStyle($('codeMapBtn')).display !== 'none') problems.push('button for a single code file');
+    loadEntries(Object.entries(files).map(([path, text]) => ({ path: 'P/' + path, file: new File([text], path.split('/').pop()) }))); await sleep(200);
+    const data = await scanCodeMap(), cut = p => p.replace(/^P\//, '');
+    const uses = dir => data.edges.map(e => [cut(e.from), cut(e.to)]).filter(e => e[0].startsWith(dir + '/')).map(e => e.map(p => p.slice(dir.length + 1)).join(' > ')).sort();
+    same(uses('web'), ['about.html > lib/util.js', 'app.js > lazy.ts', 'app.js > lib/index.js', 'app.js > lib/util.js', 'css/main.css > css/base.css', 'index.html > about.html', 'index.html > app.js', 'index.html > css/main.css', 'lazy.ts > lib/util.js', 'lib/index.js > app.js', 'lib/index.js > lib/util.js'], 'web');
+    same(uses('py'), ['main.py > pkg/models.py', 'main.py > pkg/tools.py', 'main.py > pkg/views.py', 'pkg/tools.py > pkg/models.py', 'pkg/tools.py > pkg/views.py'], 'python');
+    same(uses('cs'), ['Program.cs > Store.More.cs', 'Program.cs > Store.cs', 'Store.cs > Order.cs'], 'c#');
+    same(uses('java'), ['App.java > Helper.java', 'App.java > model/User.java'], 'java');
+    same(uses('c'), ['main.c > include/util.h'], 'c');
+    same(uses('ps'), ['run.ps1 > common.ps1', 'run.ps1 > tools.ps1'], 'powershell');
+    same([...data.external.keys()].sort(), ['@scope/pkg', 'System.Linq', 'cdn.example', 'fonts.example', 'java.util.List', 'os', 'react', 'stdio.h'], 'outside packages');
+    same(data.missing.map(m => cut(m.path) + ' ' + m.reason).sort(), ['c/main.c uses gone.h', 'py/pkg/views.py uses ..other', 'web/app.js uses ./broken'], 'missing');
+    same(codeCycles(data.files, data.edges).map(g => g.map(cut)), [['web/app.js', 'web/lib/index.js']], 'circular');
+    // The window: the map is built on opening, filters work, and a file opens from it.
+    $('codeMapBtn').click();
+    await until(() => $('codeMapHost').querySelector('canvas'), 'map drawn');
+    const status = () => $('codeMapStatus').textContent, set = (id, v) => { const e = $(id); if (e.type === 'checkbox') e.checked = v; else e.value = v; e.dispatchEvent(new Event('change')); };
+    if (!status().startsWith(data.files.length + ' code files · ' + data.edges.length + ' connections')) problems.push('status: ' + status());
+    if (!$('codeMapLists').textContent.includes('web/app.js ⇄ web/lib/index.js')) problems.push('circular list');
+    await sleep(100);
+    const canvas = $('codeMapHost').querySelector('canvas'), pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    if (!pixels.some(v => v)) problems.push('empty drawing');
+    set('codeMapLang', 'py'); if (!status().includes('5 connections')) problems.push('language filter: ' + status());
+    set('codeMapLang', 'all'); set('codeMapExternal', true);
+    const search = $('codeMapHost').querySelector('.csv-network-detail input');
+    search.value = 'react'; search.dispatchEvent(new Event('input'));
+    if (!$('codeMapHost').querySelector('.csv-network-matches').textContent.includes('📦 react')) problems.push('outside packages in the map');
+    set('codeMapExternal', false); set('codeMapShow', 'folders');
+    if (!/9 nodes · 6 edges/.test($('codeMapHost').textContent)) problems.push('folders: ' + $('codeMapHost').textContent.slice(-300));
+    set('codeMapShow', 'files');
+    const find = $('codeMapHost').querySelector('.csv-network-detail input');
+    find.value = 'util.js'; find.dispatchEvent(new Event('input'));
+    $('codeMapHost').querySelector('.csv-network-matches button').click();
+    [...$('codeMapHost').querySelectorAll('.csv-network-selection button')].find(b => b.textContent === 'Open file').click();
+    await until(() => currentPath === 'P/web/lib/util.js' && !$('codeMapDlg').open, 'file opens from the map');
+    return problems;
+  }
+
   async function run() {
     const results = [];
     // Loads while a document is open: the page's own files (fonts, libraries) are fine; anything else - another
@@ -729,6 +788,9 @@
                    viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
     const folderProblems = await checkFolderTools();
     results.push({ name: '(folder tools and email inbox)', rendered: true, breakdown: folderProblems.length ? 'bad' : 'ok', tableProblems: folderProblems,
+                   viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
+    const mapProblems = await checkCodeMap();
+    results.push({ name: '(code map)', rendered: true, breakdown: mapProblems.length ? 'bad' : 'ok', tableProblems: mapProblems,
                    viewed: null, diagrams: 0, drawn: 0, equations: 0, pwn: window.PWN === undefined ? null : String(window.PWN), ...inspect() });
     const libs = LIBRARIES.map(l => ({ name: l.name, version: l.version, loaded: !!l.loaded() }));
     await fetch(`/${token}/result`, { method: 'POST', body: JSON.stringify({ results, pageErrors, libs }) });

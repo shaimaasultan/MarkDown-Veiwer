@@ -679,6 +679,20 @@
     #dependencyMapDlg::backdrop { background: rgba(0,0,0,.45); }
     #crossRefDlg, #recentDlg, #securityDashDlg, #workspaceDlg { width: min(850px, calc(100vw - 2rem)); max-height: 85vh; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
     #crossRefDlg::backdrop, #recentDlg::backdrop, #securityDashDlg::backdrop, #workspaceDlg::backdrop { background: rgba(0,0,0,.45); }
+    /* ---- Code map ---- */
+    #codeMapBtn[hidden] { display: none; }
+    #codeMapDlg { width: min(1600px, calc(100vw - 2rem)); height: 92vh; max-width: none; max-height: none; overflow: auto; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
+    #codeMapDlg[open] { display: flex; flex-direction: column; gap: .6rem; }
+    #codeMapDlg > * { flex: none; }
+    #codeMapDlg::backdrop { background: rgba(0,0,0,.45); }
+    #codeMapDlg h2, #codeMapDlg p { margin: 0; }
+    #codeMapTitle { margin-inline-end: auto !important; }
+    #codeMapDlg .csv-info { white-space: normal; }
+    #codeMapLists { display: flex; flex-direction: column; gap: .5rem; }
+    #codeMapLists details p { margin-top: .4rem; overflow-wrap: anywhere; }
+    #codeMapHost .csv-network { height: clamp(24rem, calc(92vh - 17rem), 60rem); }
+    .code-map-key { display: inline-flex; align-items: center; gap: .35rem; }
+    .code-map-key i { width: .75rem; height: .75rem; border-radius: 50%; }
     /* ---- Email inbox ---- */
     #mailInboxBtn[hidden] { display: none; }
     #mailInboxDlg { width: min(1500px, calc(100vw - 2rem)); height: 88vh; max-width: none; max-height: none; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
@@ -1083,6 +1097,7 @@
       <div class="menu-wrap">
         <button id="compareMenuBtn" class="btn secondary" aria-haspopup="menu" aria-expanded="false">⇄ Compare ▾</button>
         <button id="dependencyMapBtn" class="btn secondary" type="button">◇ Folder map</button>
+        <button id="codeMapBtn" class="btn secondary" type="button" title="See how the code files in this folder are connected" hidden>⬡ Code map</button>
         <button id="crossRefBtn" class="btn secondary" type="button">⌕ Cross-file references</button>
         <button id="securityDashBtn" class="btn secondary" type="button">🛡 Security dashboard</button>
         <button id="mailInboxBtn" class="btn secondary" type="button" title="Review the emails in this folder" hidden>✉ Email inbox</button>
@@ -1269,6 +1284,24 @@
     </div>
     <p id="securityDashStatus" role="status"></p>
     <div id="securityDashResults" class="csv-connections"></div>
+  </dialog>
+  <dialog id="codeMapDlg" aria-labelledby="codeMapTitle">
+    <div class="csv-bar">
+      <h2 id="codeMapTitle">Code map</h2>
+      <button id="codeMapScan" class="csv-btn" type="button">Refresh</button>
+      <button id="codeMapCancel" class="csv-btn" type="button" disabled>Stop</button>
+      <button id="codeMapClose" class="csv-btn" type="button">Close</button>
+    </div>
+    <p>An arrow points from a file to a file it uses. Larger circles are used by more files. Code is read as text and never run, so files loaded in unusual ways can be missed.</p>
+    <div class="csv-bar">
+      <label>Show <select id="codeMapShow" class="csv-btn"><option value="files">Files</option><option value="folders">Folders</option></select></label>
+      <label>Language <select id="codeMapLang" class="csv-btn"><option value="all">All languages</option></select></label>
+      <label class="csv-option"><input id="codeMapExternal" type="checkbox"> Outside packages</label>
+      <span id="codeMapLegend" class="csv-bar"></span>
+    </div>
+    <p id="codeMapStatus" role="status"></p>
+    <div id="codeMapHost"></div>
+    <div id="codeMapLists"></div>
   </dialog>
   <dialog id="mailInboxDlg" aria-labelledby="mailInboxTitle">
     <div class="csv-bar">
