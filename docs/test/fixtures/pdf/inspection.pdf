@@ -1,0 +1,112 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 4 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/Names <<
+/JavaScript <<
+/Names [ (b1605b85\0550de8\0554fc5\055a3cb\055122b41462c9c) 5 0 R ]
+>>
+/EmbeddedFiles 8 0 R
+>>
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Annots [ 9 0 R 10 0 R ]
+>>
+endobj
+5 0 obj
+<<
+/Type /Action
+/S /JavaScript
+/JS (app\056alert\050\047Fixture only\047\051\073)
+>>
+endobj
+6 0 obj
+<<
+/Type /EmbeddedFile
+/Length 27
+>>
+stream
+Non-executable fixture data
+endstream
+endobj
+7 0 obj
+<<
+/Type /Filespec
+/F (example\056exe)
+/EF <<
+/F 6 0 R
+>>
+>>
+endobj
+8 0 obj
+<<
+/Names [ (example\056exe) 7 0 R ]
+>>
+endobj
+9 0 obj
+<<
+/Type /Annot
+/Subtype /Link
+/Rect [ 30 600 220 625 ]
+/Border [ 0 0 0 ]
+/A <<
+/S /URI
+/Type /Action
+/URI (http\072\057\057example\056org\057fixture)
+>>
+/P 4 0 R
+>>
+endobj
+10 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (Fixture field)
+/Rect [ 30 500 220 525 ]
+/P 4 0 R
+>>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000113 00000 n 
+0000000282 00000 n 
+0000000401 00000 n 
+0000000502 00000 n 
+0000000599 00000 n 
+0000000675 00000 n 
+0000000730 00000 n 
+0000000911 00000 n 
+trailer
+<<
+/Size 11
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1024
+%%EOF

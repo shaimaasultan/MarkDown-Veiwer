@@ -3162,10 +3162,28 @@ async function renderPdfDocument() {
     pageNo.max = String(doc.numPages);
     if (goTo?.query) query.value = goTo.query;
     showPage(Math.min(goTo?.page || 1, doc.numPages));
+    // Inspect the already-open local document without activating its actions.
+    try {
+      const report = await inspectPdfDoc(doc, Math.min(doc.numPages, FOLDER_PDF_MAX_PAGES), () => !session.cancelled && view.isConnected);
+      if (session.cancelled || !view.isConnected || currentPath !== path) return;
+      lastSafety = { source: currentSource, ...report };
+    } catch (e) {
+      if (session.cancelled || !view.isConnected || currentPath !== path) return;
+      const report = folderReport([{ level: 'caution', title: 'PDF not fully inspected',
+        why: 'The inspection could not finish. No actions were activated.', detail: e?.message || 'Inspection failed' }]);
+      lastSafety = { source: currentSource, ...report };
+    }
     specialStats = () => statsLine([['PDF', doc.numPages + ' pages · ' + fmt(bytes.length) + ' bytes'],
       ['How this file is shown', 'Offline canvas rendering. PDF actions, scripts and links are not activated.']]);
     specialStats();
-  } catch (e) { if (!session.cancelled) status.textContent = 'Could not open PDF: ' + e.message; }
+  } catch (e) {
+    if (!session.cancelled && view.isConnected && currentPath === path) {
+      status.textContent = 'Could not open PDF: ' + e.message;
+      lastSafety = { source: currentSource, ...folderReport([{ level: 'caution', title: 'PDF not inspected',
+        why: 'The document could not be opened for inspection.', detail: e?.name === 'PasswordException' ? 'Password protected' : (e?.message || 'Damaged PDF') }]) };
+      specialStats = () => statsLine([['PDF', 'Not inspected']]); specialStats();
+    }
+  }
 }
 
 function renderSpecialDocument() {
@@ -3805,7 +3823,7 @@ function statsLine(groups) {
 function finishStats(stats) {
   const origin = originGroup();
   if (origin) stats.append(origin);
-  if (isRunnableMarkup(currentPath) && lastSafety && lastSafety.source === currentSource) stats.append(safetyButton());
+  if ((isRunnableMarkup(currentPath) || typeOf(currentPath)?.id === 'pdf') && lastSafety && lastSafety.source === currentSource) stats.append(safetyButton());
 }
 
 // ---- XML: text, tree, table (read with the browser's XML parser: nothing in it is loaded or run)
@@ -5491,7 +5509,12 @@ function showSafety() {
     for (const it of f.items) {
       const tr = el('tr');
       const lineCell = el('td', 'n');
-      if (it.line && isSpecialDoc(currentPath)) lineCell.append(el('span', 'sf-line', `line ${fmt(it.line)}`));   // no Markdown source to jump to
+      if (it.line && typeOf(currentPath)?.id === 'pdf') {
+        const go = el('button', 'sf-line', 'page ' + fmt(it.line)); go.type = 'button';
+        go.addEventListener('click', () => { document.getElementById('safety').close(); pdfGoTo = { path: currentPath, page: it.line }; renderPdfDocument(); });
+        lineCell.append(go);
+      }
+      else if (it.line && isSpecialDoc(currentPath)) lineCell.append(el('span', 'sf-line', `line ${fmt(it.line)}`));   // no Markdown source to jump to
       else if (it.line) {
         const go = el('button', 'sf-line', `line ${fmt(it.line)}`);
         go.type = 'button';
@@ -5520,14 +5543,16 @@ function showSafety() {
   const checked = el('section', 'ins-section');
   const ul = el('ul', 'sf-checks');
   for (const c of SAFETY_CHECKS) {
+    if (typeOf(currentPath)?.id === 'pdf') break;
     if (c === SAFETY_CHECKS[15] && !r.xml) continue;        // the XML check: for XML files only
     if (c === SAFETY_CHECKS[16] && !r.origin) continue;     // only when the app could check it (not dropped files)
     const fs = r.findings.filter(f => f.check === c);
     const worst = fs.find(f => f.level === 'risk') ? 'risk' : fs.find(f => f.level === 'caution') ? 'caution' : fs.length ? 'note' : 'ok';
     ul.append(el('li', worst, `${{ risk: '✗', caution: '⚠', note: 'ℹ', ok: '✓' }[worst]} ${c}`));
   }
+  if (typeOf(currentPath)?.id === 'pdf') ul.append(el('li', 'ok', 'PDF actions, forms, attachments and links inspected as data'));
   checked.append(el('h3', '', 'What was checked'), ul,
-    el('p', 'ins-note', `Line numbers point into the ${isSpecialDoc(currentPath) ? 'file' : 'Markdown file'}. Nothing in the file was run or used to check it.`));
+    el('p', 'ins-note', typeOf(currentPath)?.id === 'pdf' ? 'Page numbers identify inspected PDF pages. No actions were activated.' : `Line numbers point into the ${isSpecialDoc(currentPath) ? 'file' : 'Markdown file'}. Nothing in the file was run or used to check it.`));
 
   document.getElementById('sfBody').replaceChildren(...[
     section('Risks', r.findings.filter(f => f.level === 'risk')),
@@ -5535,8 +5560,8 @@ function showSafety() {
     section('For your information', r.findings.filter(f => f.level === 'note')),
     checked].filter(Boolean));
   document.getElementById('sfFile').textContent = currentPath;
-  const kind = isRunnableMarkup(currentPath) ? typeOf(currentPath).id : 'md';
-  document.getElementById('sfIntro').textContent = kind === 'xml'
+  const kind = typeOf(currentPath)?.id === 'pdf' ? 'pdf' : isRunnableMarkup(currentPath) ? typeOf(currentPath).id : 'md';
+  document.getElementById('sfIntro').textContent = kind === 'pdf' ? 'Local PDF inspection of actions, forms, attachments and links. Nothing is activated. Results cover only the parts PDF.js could inspect.' : kind === 'xml'
     ? 'Tricks an XML file can play on you or on other programs that open it (browsers, XML editors, other apps). Here it is shown as text: nothing in it is run, loaded or expanded.'
     : kind !== 'md'
       ? 'Tricks a web page can play on you or on a browser that opens it. Here it is shown as source text: nothing in it is run or loaded.'
@@ -6740,20 +6765,32 @@ const pdfText = (bytes, alive) => withFolderPdf(bytes, async (doc, pages) => {
   return { text: text.join('\n'), partial: doc.numPages > pages };
 });
 
-const inspectPdf = (bytes, alive) => withFolderPdf(bytes, async (doc, pages) => {
+const inspectPdf = (bytes, alive) => withFolderPdf(bytes, (doc, pages) => inspectPdfDoc(doc, pages, alive));
+async function inspectPdfDoc(doc, pages, alive) {
   const found = [];
-  const add = (level, title, why, detail, page) => found.push({ level, title, why, detail, page });
+  let omitted = 0;
+  const add = (level, title, why, detail, page) => { if (found.length < 2000) found.push({ level, title, why, detail, page }); else omitted++; };
   const attached = (name, page) => add(PDF_RISKY_FILE.test(name) ? 'risk' : 'caution', PDF_RISKY_FILE.test(name) ? 'Program or script embedded in the PDF' : 'File embedded in the PDF',
     'Another PDF program may offer to open it. The viewer never opens embedded files.', name, page);
+  const openAction = await doc.getOpenAction();
+  if (openAction) add('note', 'PDF has an opening action or destination', 'The viewer does not automatically activate it.', JSON.stringify(openAction).slice(0, 200));
   for (const [name, code] of Object.entries(await doc.getJSActions() || {}))
     add('caution', 'PDF contains JavaScript', 'Another PDF program may run it. The viewer never runs PDF scripts.', name + ': ' + String([].concat(code)[0] || '').slice(0, 200));
   for (const [name, file] of Object.entries(await doc.getAttachments() || {})) attached(file.filename || name);
   let fields = 0;
   for (let i = 1; i <= pages && alive(); i++) {
     const page = await doc.getPage(i);
-    for (const a of await page.getAnnotations()) {
-      if (a.subtype === 'Widget') fields++;
+    for (const [name, code] of Object.entries(await page.getJSActions() || {}))
+      add('caution', 'PDF page automatic action', 'Page actions are never activated here.', name + ': ' + String([].concat(code)[0] || '').slice(0, 200), i);
+    const annotations = await page.getAnnotations();
+    let textItems = null;
+    for (const a of annotations) {
+      if (a.subtype === 'Widget') {
+        fields++;
+        add('note', 'PDF form field', 'Fields cannot be submitted in this viewer.', a.fieldName || '(unnamed)', i);
+      }
       if (a.subtype === 'FileAttachment') attached(a.file?.filename || '(unnamed)', i);
+      if (a.action) add('caution', 'PDF named action', 'Named actions are not activated.', String(a.action), i);
       if (a.actions && Object.keys(a.actions).length)
         add('caution', 'PDF contains JavaScript', 'Another PDF program may run it. The viewer never runs PDF scripts.', Object.keys(a.actions).join(', '), i);
       const address = a.url || a.unsafeUrl;
@@ -6764,13 +6801,28 @@ const inspectPdf = (bytes, alive) => withFolderPdf(bytes, async (doc, pages) => 
       else if (u.username || u.password || /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) || /(^|\.)xn--/.test(u.hostname))
         add('caution', 'Unusual link address', 'A numeric address, a name before @, or letters that may imitate another name.', address, i);
       else if (u.protocol === 'http:') add('note', 'Unencrypted HTTP link', 'The page it opens can be read or changed on the way.', address, i);
+      if (a.subtype === 'Link') {
+        add('note', 'External link', 'Destination shown as text; never opened here.', address, i);
+        if (a.rect && u && ['http:', 'https:'].includes(u.protocol)) {
+          try {
+            textItems ||= (await page.getTextContent()).items;
+            const [x1,y1,x2,y2] = a.rect;
+            const label = textItems.filter(t => t.transform && t.transform[4] >= x1 - 2 && t.transform[4] <= x2 &&
+              t.transform[5] >= y1 - 2 && t.transform[5] <= y2 + 2).map(t => t.str || '').join(' ');
+            const visible = label.match(/https?:\/\/[^\s]+/i);
+            if (visible && new URL(visible[0]).hostname !== u.hostname)
+              add('caution', 'Link text shows a different host', 'The visible address differs from the destination.', label.slice(0, 120) + ' → ' + address, i);
+          } catch { /* text may not be extractable */ }
+        }
+      }
     }
     page.cleanup();
   }
   if (fields) add('note', 'PDF contains a form', 'Form fields are not shown or sent by the viewer.', fmt(fields) + ' field(s)');
-  if (doc.numPages > pages) add('note', 'Only part of this PDF was checked', 'Page limit reached.', 'First ' + fmt(pages) + ' of ' + fmt(doc.numPages) + ' pages');
+  if (doc.numPages > pages) add('caution', 'Only part of this PDF was checked', 'Page limit reached.', 'First ' + fmt(pages) + ' of ' + fmt(doc.numPages) + ' pages');
+  if (omitted) found.push({ level: 'caution', title: 'Findings display limit reached', why: 'Additional findings were omitted.', detail: String(omitted) });
   return folderReport(found);
-});
+}
 
 // One file's text for a folder search: { text, unit, partial }, or { reason } when it cannot be searched.
 // A PDF gives one line per page, so a "line" number is its page number.
