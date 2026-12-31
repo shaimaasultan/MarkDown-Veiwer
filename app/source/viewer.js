@@ -2720,12 +2720,13 @@ const FILE_TYPES = [
   { id: 'tex',    icon: 'TeX', label: 'TeX',            exts: ['tex', 'latex'] },
   { id: 'graph',  icon: '◇',   label: 'Mermaid graphs', exts: ['mmd', 'mermaid'] },
   { id: 'pdf',    icon: '▤',   label: 'PDF',            exts: ['pdf'] },
-  { id: 'eml',    icon: '✉',   label: 'Email',          exts: ['eml'] }
+  { id: 'eml',    icon: '✉',   label: 'Email',          exts: ['eml'] },
+  { id: 'media',  icon: '▶',   label: 'Pictures, video and audio', exts: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg', 'mp4', 'webm', 'mp3', 'wav', 'ogg'] }
 ];
 const TYPE_BY_EXT = new Map(FILE_TYPES.flatMap(t => t.exts.map(e => [e, t])));
 const extOf = p => { const m = /\.([^./\\]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : ''; };
 const typeOf = p => TYPE_BY_EXT.get(extOf(p)) || null;
-const isSpecialDoc = p => { const t = typeOf(p); return !!t && t.id !== 'md'; };
+const isSpecialDoc = p => { const t = typeOf(p); return !!t && !['md', 'media'].includes(t.id); };
 // highlight.js grammars the bundled build lacks, written for this viewer: PowerShell (.ps1, .psm1, .psd1, and
 // ```powershell blocks) and batch files (.bat, .cmd, ```bat). They only pick colours for text - nothing is run.
 function hljsPowerShell(hljs) {
@@ -5957,7 +5958,7 @@ async function searchFolderFiles() {
   } catch { findInput.classList.add('invalid'); findCount.textContent = 'Invalid search'; findCount.className = 'none'; return; }
   findInput.classList.remove('invalid');
   folderSearchQueryKey = queryKey;
-  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf', 'eml'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
+  const candidates = mdPaths.filter(path => typeOf(path) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(path).id) && !SKIP_DIRS.test(path));
   const found = [];
   folderFindResults.setAttribute('aria-busy', 'true');
   let skipped = 0, totalMatches = 0, countTruncated = false;
@@ -6675,7 +6676,7 @@ async function securityJump(path, line) {
 }
 securityScan.addEventListener('click', async () => {
   const run = ++securityRun;
-  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   let scanned = 0, skipped = 0, empty = 0, risk = 0, caution = 0, notes = 0, flagged = 0;
   const findings = [];
   securityResults.replaceChildren(); securityScan.disabled = true; securityCancel.disabled = false;
@@ -6793,7 +6794,7 @@ crossScan.addEventListener('click', async () => {
   let pattern;
   try { pattern = crossPattern(query, document.getElementById('crossRefWord').checked, document.getElementById('crossRefCase').checked); }
   catch { crossStatus.textContent = 'Invalid search.'; return; }
-  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
+  const run = ++crossRun, paths = mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(p).id) && !SKIP_DIRS.test(p));
   crossResults.replaceChildren(); crossScan.disabled = true; crossCancel.disabled = false;
   let skipped = 0, matches = 0, files = 0, shown = 0;
   const maxShown = 2000;
@@ -8674,13 +8675,13 @@ async function cmpLoadPath(side, path) {
 function openCompare() {
   if (!currentPath) return;
   cmpLoadTokens.left++; cmpLoadTokens.right++;
-  const initialLeft = ['xlsx', 'pdf', 'eml'].includes(typeOf(currentPath)?.id) ? '' : currentPath;
-  const accept = FILE_TYPES.filter(t => !['xlsx', 'pdf', 'eml'].includes(t.id)).flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
+  const initialLeft = ['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(currentPath)?.id) ? '' : currentPath;
+  const accept = FILE_TYPES.filter(t => !['xlsx', 'pdf', 'eml', 'media'].includes(t.id)).flatMap(t => t.exts.map(ext => '.' + ext)).join(',');
   cmpFile.accept = accept; cmpFileLeft.accept = accept;
   for (const select of [cmpLeft, cmpOther]) {
     select.replaceChildren(new Option('Choose a file from this folder…', ''));
     for (const path of mdPaths) {
-      if (!typeOf(path) || ['xlsx', 'pdf', 'eml'].includes(typeOf(path).id)) continue;
+      if (!typeOf(path) || ['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(path).id)) continue;
       const label = listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path;
       select.append(new Option(label, path));
     }
@@ -8756,7 +8757,7 @@ async function splitLoad(side) {
 document.getElementById('splitReadBtn').addEventListener('click', () => {
   for (const select of splitSelects) {
     select.replaceChildren(new Option('Choose a document…', ''));
-    for (const path of mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml'].includes(typeOf(p).id)))
+    for (const path of mdPaths.filter(p => typeOf(p) && !['xlsx', 'pdf', 'eml', 'media'].includes(typeOf(p).id)))
       select.append(new Option(listBase && key(path).startsWith(key(listBase)) ? path.slice(listBase.length) : path, path));
   }
   splitSelects[0].value = currentPath && [...splitSelects[0].options].some(o => o.value === currentPath) ? currentPath : '';

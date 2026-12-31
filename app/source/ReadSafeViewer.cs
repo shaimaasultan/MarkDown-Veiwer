@@ -2098,7 +2098,7 @@ static class Program
             foreach (string f in Directory.GetFiles(dir))
             {
                 string ext = Path.GetExtension(f).ToLowerInvariant();
-                if (DocTypes.Contains(ext)) files.Add(f);
+                if (ServedTypes.Contains(ext)) files.Add(f);
                 if (files.Count >= 2000) return;
             }
             if (depth >= 4) return;
@@ -2332,7 +2332,7 @@ static class Program
         { "pictures", new[] { "shown", "blocked" } },
         { "size", new[] { "normal", "small", "large", "larger", "largest" } },
         { "width", new[] { "full", "normal", "wide" } },
-        { "types", new[] { "all" }.Concat(Enumerable.Range(1, 32767).Select(i => "t" + i)).ToArray() }
+        { "types", new[] { "all" }.Concat(Enumerable.Range(1, 65535).Select(i => "t" + i)).ToArray() }
     };
     static readonly object prefLock = new object();
 
