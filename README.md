@@ -5,9 +5,9 @@ window with figures, math, code colouring and diagrams. The viewer never runs co
 It also shows CSV/TSV tables, JSON, Excel workbooks, XML, Jupyter notebooks, source code, config files
 and logs as data and text, never run.
 
-[![Watch the promo video](docs/promo-poster.png)](docs/promo.mp4)
+[![Watch the ReadSafe Viewer overview](docs/ReadSafe-Viewer-overview-poster.png)](docs/ReadSafe-Viewer-overview.mp4)
 
-▶ **[Watch the promo video](docs/promo.mp4)** (MP4, 1080p, 5:22, with English narration)
+▶ **[Watch the ReadSafe Viewer overview](docs/ReadSafe-Viewer-overview.mp4)** (MP4, 1080p, about 1:18, with English narration) · [Extended promo](docs/promo.mp4)
 
 Parts: 0:07 read anything, including read aloud · 0:46 every kind of file, including PDF and email · 1:51 explore your data · 2:25 the whole folder, including the code map · 3:07 compare · 3:28 tidy up and share · 3:59 pick up where you left off · 4:29 safe by design
 

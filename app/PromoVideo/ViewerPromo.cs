@@ -6,6 +6,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Windows.Media.Editing;
 using Windows.Storage;
+using Windows.Media.SpeechSynthesis;
 
 namespace PromoVideo;
 
@@ -24,7 +25,7 @@ internal static class ViewerPromo
     private static readonly Brush Blue = Solid(0x08, 0x77, 0xd1);
     private static readonly Brush Green = Solid(0x17, 0x8a, 0x4a);
 
-    private sealed record Scene(string FileName, string Heading, string Caption, int View, double Seconds);
+    private sealed record Scene(string FileName, string Heading, string Caption, int View, double Seconds, string Narration);
 
     [STAThread]
     private static int Main(string[] args)
@@ -39,24 +40,37 @@ internal static class ViewerPromo
 
         var scenes = new[]
         {
-            new Scene("welcome", "Your files, clearly in view", "A focused Windows viewer for Markdown, code, tables, and more.", 0, 9),
-            new Scene("folders", "A folder view that stays organized", "Browse supported files together, with type filters and a single document sidebar.", 1, 10),
-            new Scene("search", "Find the passage you need", "Search across a folder, see matching excerpts, and jump back to the highlighted text.", 2, 10),
-            new Scene("compare", "Read and compare with ease", "Open readable source, compare versions, and export or save as PDF.", 3, 10),
-            new Scene("html", "Inspect HTML safely", "Read source or use the isolated preview, with scripts disabled.", 4, 10),
-            new Scene("private", "Private by design", "Local files stay in the viewer. No network port, no code execution, no online dependencies.", 5, 9),
+            new Scene("intro", "ReadSafe Viewer", "Read, explore and compare your local files.", 0, 8,
+                "Meet ReadSafe Viewer. A Windows workspace for reading, exploring and comparing your project files, with privacy built into the experience."),
+            new Scene("formats", "One viewer, many formats", "Markdown · PDF · Email · TeX · Code · Tables", 1, 10,
+                "Open Markdown, PDFs, email, LaTeX, source code and spreadsheets. Explore tables and connected data, with file type filters to keep your folder organized."),
+            new Scene("find", "Find the right passage", "Search folders, inspect matches and jump to context.", 2, 9,
+                "Search across a folder, review matching passages and jump straight to the file. Pin important documents and keep your reading organized in tabs."),
+            new Scene("compare", "Compare with context", "Side-by-side files and folder comparison dashboards.", 3, 10,
+                "Compare two files side by side, or build a folder comparison dashboard. See added, removed, modified and moved files, and export a detailed report."),
+            new Scene("security", "Inspect before you trust", "PDF safety reports · Email findings · Security dashboard", 4, 11,
+                "Inspect PDF actions, attachments and links. Review email sender information and suspicious destinations. The security dashboard brings folder findings together for review."),
+            new Scene("speech", "Listen to your documents", "Local Windows voices · Pause · Resume · Speed", 5, 9,
+                "Read supported documents aloud with installed Windows desktop voices. Choose a voice and speed, pause or move between paragraphs. Speech stays on your computer."),
+            new Scene("privacy", "Local by design", "Document content stays inactive. Your files stay local.", 6, 10,
+                "ReadSafe Viewer treats document code as data. Links and attachments in email remain inactive, and PDF actions are never activated. Explore your files with a clearer view.")
         };
 
         var clips = new List<(string Path, double Seconds)>();
         string? previous = null;
+        var audio = new List<(string Path, double Seconds)>();
         for (var i = 0; i < scenes.Length; i++)
         {
             var scene = scenes[i];
+            var wav = Path.Combine(work, $"{i:00}.wav");
+            var duration = Speak(scene.Narration, wav).GetAwaiter().GetResult();
+            var seconds = Math.Max(scene.Seconds, duration + 1.2);
+            audio.Add((wav, seconds));
             var path = Path.Combine(work, $"{i:00}-{scene.FileName}.png");
             Save(Render(DrawFrame(scene)), path);
             if (i == 0)
             {
-                var poster = Path.Combine(Path.GetDirectoryName(output)!, "promo-poster.png");
+                var poster = Path.Combine(Path.GetDirectoryName(output)!, Path.GetFileNameWithoutExtension(output) + "-poster.png");
                 Save(Render(DrawFrame(scene, poster: true)), poster);
             }
             if (previous is not null)
@@ -68,12 +82,14 @@ internal static class ViewerPromo
                     clips.Add((fade, FadeSeconds / 10));
                 }
             }
-            clips.Add((path, scene.Seconds - (previous is null ? 0 : FadeSeconds)));
+            clips.Add((path, seconds - (previous is null ? 0 : FadeSeconds)));
             previous = path;
             Console.WriteLine($"{scene.FileName}: {scene.Seconds}s");
         }
 
-        RenderVideo(clips, output).GetAwaiter().GetResult();
+        var soundtrack = Path.Combine(work, "narration.wav");
+        JoinAudio(audio, soundtrack);
+        RenderVideo(clips, output, soundtrack).GetAwaiter().GetResult();
         Console.WriteLine($"Created {output} ({new FileInfo(output).Length / 1048576.0:0.0} MB)");
         if (ownsWork && Directory.Exists(work)) Directory.Delete(work, recursive: true);
         return 0;
@@ -121,7 +137,7 @@ internal static class ViewerPromo
 
     private static UIElement TitleBar(int view)
     {
-        var title = view == 4 ? "page.html — ReadSafe Viewer" : view == 3 ? "README.md — ReadSafe Viewer" : "Markdown Viewer — ReadSafe Viewer";
+        var title = view == 4 ? "page.html — ReadSafe Viewer" : view == 3 ? "README.md — ReadSafe Viewer" : "README.md — ReadSafe Viewer";
         var grid = new Grid { Background = Solid(0xf4, 0xf5, 0xf7) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -139,11 +155,11 @@ internal static class ViewerPromo
         var grid = ToolbarGrid();
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         left.Children.Add(B("☰", false, 40)); left.Children.Add(B("←", false, 40)); left.Children.Add(B("→", false, 40));
-        left.Children.Add(T("  📁  Markdown Viewer  ", 23, Ink, FontWeights.Bold));
+        left.Children.Add(T("  📁  ReadSafe Viewer  ", 23, Ink, FontWeights.Bold));
         left.Children.Add(new Border { Margin = new Thickness(0, 0, 22, 0), Padding = new Thickness(9, 4, 9, 4), Background = Solid(0xe1, 0xf8, 0xe8), BorderBrush = Green, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Child = T("WebView2", 13, Green) });
         grid.Children.Add(left);
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-        right.Children.Add(B("📂 Open ▾", true, 136)); right.Children.Add(B("💾 Export ▾", false, 140)); right.Children.Add(B("⇄ Compare", false, 130));
+        right.Children.Add(B("📂 Open ▾", true, 136)); right.Children.Add(B("💾 Export ▾", false, 140)); right.Children.Add(B("⇄ Compare ▾", false, 130)); right.Children.Add(B("◇ Folder map", false, 145)); right.Children.Add(B("🛡 Security dashboard", false, 188));
         right.Children.Add(B("📚 Document ▾", false, 154));
         Grid.SetColumn(right, 1); grid.Children.Add(right);
         return ToolFrame(grid);
@@ -154,7 +170,7 @@ internal static class ViewerPromo
         var grid = ToolbarGrid();
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(B("¶ Hidden", false, 104)); row.Children.Add(B("☷ View File types ▾", false, 175));
-        row.Children.Add(B("🔎 Find", false, 97)); row.Children.Add(B("🙈 Hide pictures", false, 150));
+        row.Children.Add(B("🔎 Find", false, 97)); row.Children.Add(B("🔊 Read aloud", false, 132)); row.Children.Add(B("🙈 Hide pictures", false, 150));
         row.Children.Add(B("A−", false, 54)); row.Children.Add(B("A+", false, 54)); row.Children.Add(B("↔", false, 54));
         row.Children.Add(B("🎨 Theme: Light ▾", false, 151)); row.Children.Add(B("ℹ About", false, 100));
         grid.Children.Add(row);
@@ -224,8 +240,9 @@ internal static class ViewerPromo
         {
             2 => MarkdownText(),
             3 => CompareText(),
-            4 => HtmlSource(),
-            5 => SecurityText(),
+            4 => SafetyText(),
+            5 => SpeechText(),
+            6 => SecurityText(),
             _ => MarkdownText(),
         };
         var scroller = new Border { Background = Brushes.White, BorderBrush = Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7), Padding = new Thickness(24), Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = document } };
@@ -284,6 +301,34 @@ internal static class ViewerPromo
         return stack;
     }
 
+    private static UIElement SafetyText()
+    {
+        var s = new StackPanel();
+        s.Children.Add(T("Security dashboard", 34, Ink, FontWeights.Bold));
+        s.Children.Add(T("Local inspection  ·  24 files scanned", 18, Muted));
+        foreach (var (title, detail) in new[] {
+            ("PDF safety report", "Page 2 · External link destination · Review"),
+            ("Email findings", "Reply-To differs from sender · Suspicious link"),
+            ("Document checks", "Scripts and active content are never run") })
+        {
+            s.Children.Add(new Border { Background = Panel, BorderBrush = Border, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(18), Margin = new Thickness(0, 10, 0, 0),
+                Child = new StackPanel { Children = { T(title, 23, Ink, FontWeights.SemiBold), T(detail, 17, Muted) } } });
+        }
+        return s;
+    }
+
+    private static UIElement SpeechText()
+    {
+        var s = new StackPanel();
+        s.Children.Add(T("Read aloud", 34, Ink, FontWeights.Bold));
+        s.Children.Add(T("▶ Play     Ⅱ Pause     ■ Stop     ← Previous     Next →", 22, Blue, FontWeights.SemiBold));
+        s.Children.Add(T("Voice  Microsoft Zira Desktop       Speed  Normal", 17, Muted));
+        s.Children.Add(T("Project overview", 28, Ink, FontWeights.SemiBold));
+        s.Children.Add(Quote("The paragraph being read is highlighted as you listen."));
+        s.Children.Add(T("Move between paragraphs or choose another installed Windows voice.", 19, Ink));
+        return s;
+    }
     private static UIElement SecurityText()
     {
         var stack = new StackPanel();
@@ -339,11 +384,66 @@ internal static class ViewerPromo
         using var file = File.Create(path); encoder.Save(file);
     }
 
-    private static async Task RenderVideo(List<(string Path, double Seconds)> clips, string output)
+    private static async Task<double> Speak(string text, string path)
+    {
+        using var synth = new SpeechSynthesizer();
+        synth.Voice = SpeechSynthesizer.AllVoices.FirstOrDefault(v => v.DisplayName.Contains("Zira"))
+            ?? SpeechSynthesizer.AllVoices.First(v => v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase));
+        using var stream = await synth.SynthesizeTextToStreamAsync(text);
+        using (var file = File.Create(path))
+        using (var input = System.IO.WindowsRuntimeStreamExtensions.AsStreamForRead(stream))
+            await input.CopyToAsync(file);
+        using var reader = new BinaryReader(File.OpenRead(path));
+        var format = ReadWave(reader);
+        return (double)format.Data.Length / format.BytesPerSecond;
+    }
+
+    private static (byte[] Format, byte[] Data, int BytesPerSecond) ReadWave(BinaryReader reader)
+    {
+        if (new string(reader.ReadChars(4)) != "RIFF") throw new IOException("Invalid speech audio");
+        reader.ReadInt32();
+        if (new string(reader.ReadChars(4)) != "WAVE") throw new IOException("Invalid wave");
+        byte[]? fmt = null, data = null;
+        while (reader.BaseStream.Position + 8 <= reader.BaseStream.Length)
+        {
+            var id = new string(reader.ReadChars(4)); int len = reader.ReadInt32();
+            if (len < 0 || len > reader.BaseStream.Length - reader.BaseStream.Position) throw new IOException("Invalid wave chunk");
+            var bytes = reader.ReadBytes(len);
+            if (id == "fmt ") fmt = bytes;
+            if (id == "data") data = bytes;
+            if ((len & 1) != 0) reader.ReadByte();
+        }
+        if (fmt is null || fmt.Length < 16 || data is null || BitConverter.ToInt16(fmt, 0) != 1) throw new IOException("Expected PCM speech");
+        return (fmt, data, BitConverter.ToInt32(fmt, 8));
+    }
+
+    private static void JoinAudio(List<(string Path, double Seconds)> parts, string output)
+    {
+        using var first = new BinaryReader(File.OpenRead(parts[0].Path));
+        var format = ReadWave(first).Format;
+        using var buffer = new MemoryStream();
+        foreach (var (path, seconds) in parts)
+        {
+            using var reader = new BinaryReader(File.OpenRead(path));
+            var wav = ReadWave(reader);
+            if (!wav.Format.SequenceEqual(format)) throw new IOException("Speech formats differ");
+            buffer.Write(wav.Data);
+            var target = (long)(seconds * wav.BytesPerSecond);
+            var align = BitConverter.ToInt16(format, 12);
+            target -= target % align;
+            if (target > wav.Data.Length) buffer.Write(new byte[target - wav.Data.Length]);
+        }
+        using var writer = new BinaryWriter(File.Create(output));
+        writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write((int)(20 + format.Length + buffer.Length));
+        writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(format.Length); writer.Write(format);
+        writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write((int)buffer.Length); buffer.WriteTo(writer.BaseStream);
+    }
+    private static async Task RenderVideo(List<(string Path, double Seconds)> clips, string output, string soundtrack)
     {
         var composition = new MediaComposition();
         foreach (var (path, seconds) in clips)
             composition.Clips.Add(await MediaClip.CreateFromImageFileAsync(await StorageFile.GetFileFromPathAsync(path), TimeSpan.FromSeconds(seconds)));
+        composition.BackgroundAudioTracks.Add(await BackgroundAudioTrack.CreateFromFileAsync(await StorageFile.GetFileFromPathAsync(soundtrack)));
         var encoded = Path.Combine(Path.GetTempPath(), "MarkdownViewer-promo-" + Guid.NewGuid().ToString("N") + ".mp4");
         var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar));
         var target = await folder.CreateFileAsync(Path.GetFileName(encoded), CreationCollisionOption.FailIfExists);
